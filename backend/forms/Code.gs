@@ -1735,7 +1735,7 @@ function checkProduct(d) {
   return { ok: true, p: { id: clean(d.id, 20), title: title, category: clean(d.category, 40) || "Gifts", description: clean(d.description, 3000), price: price,
     was: num(d.was, 1000000) > price ? num(d.was, 1000000) : 0, materials: list(d.materials, 10, 30), colours: colours, options: options, photos: photos,
     featured: !!d.featured, website: d.website !== false, size: clean(d.size, 60), grams: num(d.grams, 100000), hours: num(d.hours, 1000),
-    ships: clean(d.ships, 40), personalise: clean(d.personalise, 60), tags: list(d.tags, 12, 30) } };
+    ships: clean(d.ships, 40) || "About 10 days", personalise: clean(d.personalise, 60), tags: list(d.tags, 12, 30) } };
 }
 function adminSaveProduct_(ss, d, who) {
   const c = checkProduct(d || {});
