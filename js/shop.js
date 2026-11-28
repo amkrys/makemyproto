@@ -15,25 +15,29 @@
   const esc = (v) => escHtml(v);
   const priceOf = (p) => p.price;
   const off = (p) => (p.was > p.price ? Math.round((1 - p.price / p.was) * 100) : 0);
-  const productUrl = (p) => `product.html?id=${encodeURIComponent(p.id)}&n=${encodeURIComponent(p.slug || "")}`;
+  const productUrl = (p) => `product.html?id=${encodeURIComponent(p.id)}&n=${encodeURIComponent(p.slug || "")}${/[?&]sample=1\b/.test(location.search) ? "&sample=1" : ""}`;
   const colourKey = (c) => String(c.name || "").trim().toLowerCase();
 
   /* ---------- data: last known list at once, then the latest ---------- */
   let products = null, categories = [];
-  const request = (CONFIG.forms && CONFIG.forms.endpoint)
+  // test sites only: ?sample=1 shows sample products so the design can be checked before real ones exist
+  const SAMPLE = /\.github\.io$|^localhost$|^127\./.test(location.hostname) && /[?&]sample=1\b/.test(location.search);
+  const request = SAMPLE
+    ? new Promise((res) => { const s = document.createElement("script"); s.src = "js/shop-sample.js"; s.onload = () => res(window.MMP_SHOP_SAMPLE); s.onerror = () => res(null); document.head.appendChild(s); })
+    : (CONFIG.forms && CONFIG.forms.endpoint)
     ? fetch(CONFIG.forms.endpoint, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify({ form: "products" }) })
       .then((r) => r.json()).catch(() => null)
     : Promise.resolve(null);
 
   function load(onData) {
     let cached = null;
-    try { cached = JSON.parse(localStorage.getItem(KEY) || "null"); } catch (e) { /* no storage */ }
+    try { if (!SAMPLE) cached = JSON.parse(localStorage.getItem(KEY) || "null"); } catch (e) { /* no storage */ }
     if (cached && Array.isArray(cached.d && cached.d.products)) { products = cached.d.products; categories = cached.d.categories || []; onData(false); }
     request.then((d) => {
       if (!d || !d.ok || !Array.isArray(d.products)) { if (!products) { products = []; onData(true, true); } return; }
       const same = JSON.stringify(d.products) === JSON.stringify(products);
       products = d.products; categories = d.categories || [];
-      try { localStorage.setItem(KEY, JSON.stringify({ t: Date.now(), d })); } catch (e) { /* no storage */ }
+      try { if (!SAMPLE) localStorage.setItem(KEY, JSON.stringify({ t: Date.now(), d })); } catch (e) { /* no storage */ }
       if (!same || !cached) onData(true);
     });
   }
@@ -344,6 +348,7 @@
       const btn = $(".pdp__order"); btn.classList.add("is-disabled");
       let ref = "";
       try {
+        if (SAMPLE) throw new Error("sample products are never saved as orders");
         const res = await postEntry({ form: "quote", website: $('#pdpForm input[name="website"]').value, elapsed: Date.now() - PAGE_START, source: location.hostname || "local file",
           base: location.href.split(/[?#]/)[0].replace(/[^/]*$/, ""), lang: LANG, files: [],
           fields: { name, phone, product: p.id, material: sel.material, colour: sel.colour ? sel.colour.name : "", quantity: String(sel.qty), estimate: inr(total()),
