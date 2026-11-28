@@ -151,6 +151,7 @@ function removeDemoData() {
       }
     }
   });
+  CacheService.getScriptCache().removeAll(["gallery", "pricing"]);   // the website stops showing the demo post at once
   Logger.log("Removed " + n + " demo rows.");
 }
 
