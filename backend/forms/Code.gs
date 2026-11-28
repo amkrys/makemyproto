@@ -46,7 +46,7 @@ const TABS = {
   careers: ["Received", "Reference", "Status", "Position", "Applicant name", "Phone number", "Email address", "City", "Portfolio link", "Cover note", "Attachments", "Submitted from"],
   newsletter: ["Subscribed", "Reference", "Status", "Email address", "First name", "Interests", "Language", "Submitted from", "Unsubscribe key"],
 };
-const HEADER_VERSION = "8";
+const HEADER_VERSION = "9";
 
 /* Order stages the customer sees on the Track order page. Pick one from the Status dropdown in the Quotes tab. */
 const ORDER_STATUSES = ["New", "Quote sent", "Confirmed", "Printing", "Ready", "Shipped", "Delivered", "On hold", "Cancelled"];   // bump when the headers above change; the sheet is updated on the next entry
@@ -94,6 +94,7 @@ function doPost(e) {
     if (body && body.form === "track") return json_(track_(body));
     if (body && body.form === "gallery") return json_(gallery_());           // the website's Gallery page
     if (body && body.form === "pricing") return json_(pricing_());           // the website's price calculator and material cards
+    if (body && body.form === "products") return json_(products_());         // the website's Shop
     if (body && body.form === "release") return json_(release_(body));       // a new app version from GitHub Actions
     const check = checkEntry(body, SETTINGS);
     if (check.silent) return json_({ ok: true, ref: makeRef(PREFIX[body.form] || "X") });   // a bot: pretend it worked, save nothing
@@ -111,6 +112,7 @@ function doPost(e) {
     const ref = makeRef(PREFIX[body.form]);
     const saved = saveFiles_(body, ref, check.files);
     appendRow_(body, ref, saved);
+    if (body.form === "quote" && body.fields && body.fields.product) countProductOrder_(String(body.fields.product));   // ordered from the Shop
     notify_(body, ref, saved);
     return json_({ ok: true, ref: ref, filesSaved: saved.links.length, filesSkipped: saved.skipped });
   } catch (err) {
@@ -449,9 +451,11 @@ const ADMIN_TABS = {
   media:     ["ID", "Date", "Type", "Title", "Caption", "File ID", "Kind", "On website", "Instagram", "LinkedIn", "Added by", "Added at"],
   supplies:  ["ID", "Item", "Unit", "Quantity", "Low stock at", "Cost per unit (₹)", "Note", "Updated", "Updated by", "Used per order"],
   printlog:  ["ID", "Date", "Printer", "Type", "Note", "Cost (₹)", "Added by", "Added at"],
+  products:  ["ID", "Title", "Category", "Description", "Price (₹)", "Was (₹)", "Materials", "Colours", "Options", "Photos", "Featured", "On website",
+              "Position", "Size", "Weight (g)", "Print time (h)", "Ships in", "Personalise label", "Tags", "Orders", "Added by", "Added at", "Updated"],
 };
 const ADMIN_TAB_TITLES = { expenses: "Expenses", stock: "Filament stock", payments: "Payments", documents: "Quotes & invoices",
-  tasks: "Tasks", jobs: "Print queue", media: "Media posts", supplies: "Supplies", printlog: "Printer log" };
+  tasks: "Tasks", jobs: "Print queue", media: "Media posts", supplies: "Supplies", printlog: "Printer log", products: "Products" };
 const SERVICE_TYPES = ["Nozzle change", "Bed levelling", "Cleaning", "Lubrication", "Belt tension", "Repair", "Other"];
 const ORDER_CHANNELS = ["WhatsApp", "Instagram", "Phone call", "Walk-in", "Email", "Other"];
 const EXPENSE_CATEGORIES = ["Filament", "Printer & parts", "Packaging", "Courier", "Marketing", "Software & domains", "Tools", "Other"];
@@ -521,7 +525,7 @@ function admin_(b) {
 
 // Everything the app shows, in one request. The app used to send 14 at once; Google slows those down
 // (20+ seconds each) and some failed, leaving screens blank. One failed part doesn't stop the rest.
-const ALL_PARTS = ["settings", "summary", "orders", "inbox", "expenses", "stock", "payments", "documents", "tasks", "jobs", "media", "supplies", "printerLog", "appVersion"];
+const ALL_PARTS = ["settings", "summary", "orders", "inbox", "expenses", "stock", "payments", "documents", "tasks", "jobs", "media", "supplies", "printerLog", "products", "appVersion"];
 function adminAll_(ss, who) {
   const parts = {}, failed = [];
   ALL_PARTS.forEach((p) => {
@@ -579,6 +583,10 @@ function adminAction_(ss, action, d, who) {
     case "printerLog": return { ok: true, log: rows_(ss, ADMIN_TAB_TITLES.printlog, ADMIN_TABS.printlog.length, 1000).map(logOut_) };
     case "addLog": return adminAddLog_(ss, d, who);
     case "deleteLog": return adminDeleteById_(ss, ADMIN_TAB_TITLES.printlog, d.id);
+    case "products": return { ok: true, products: rows_(ss, ADMIN_TAB_TITLES.products, ADMIN_TABS.products.length, 1000).map(productOut_).sort(productOrder), categories: SHOP_CATEGORIES };
+    case "saveProduct": return adminSaveProduct_(ss, d, who);
+    case "deleteProduct": return adminDeleteProduct_(ss, d);
+    case "moveProduct": return adminMoveProduct_(ss, d);
     case "appVersion": return { ok: true, release: appRelease_() };
   }
   return { ok: false, error: "action", message: "Unknown action." };
@@ -1395,7 +1403,7 @@ function adminStartUpload_(d) {
   const c = checkUpload(d);
   if (!c.ok) return c;
   if (driveFull_()) return { ok: false, error: "drive", message: "Google Drive is almost full. Free up some space first." };
-  const folder = d.folder === "orders" ? orderPhotoFolder_() : galleryFolder_();
+  const folder = d.folder === "orders" ? orderPhotoFolder_() : d.folder === "products" ? productFolder_() : galleryFolder_();
   const stampName = Utilities.formatDate(new Date(), "Asia/Kolkata", "yyyy-MM-dd HHmm") + " " + c.name;
   const res = UrlFetchApp.fetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id", {
     method: "post", contentType: "application/json; charset=UTF-8", muteHttpExceptions: true,
@@ -1657,3 +1665,144 @@ function json_(o) {
 }
 
 if (typeof module !== "undefined") module.exports = { checkNewOrder, photoIds, checkSupply, checkLog, serviceDue, checkGoogleToken, checkExpense, checkSpool, checkSettings, mergeSettings, checkPayment, checkDocument, checkTask, checkJob, checkUpload, orderMoney, buildReminders, galleryItem, DEFAULT_OPS_SETTINGS, orderStage, checkTrack, buildEmail, buildWelcome, validEmail, checkEntry, looksLike, validPhone, cell, safeName, makeRef, SETTINGS };
+
+/* =========================================================================================
+   Shop: products managed in the app, shown on the website's Shop page.
+   Ordering goes through the normal order form (a "quote" row), then WhatsApp.
+   ========================================================================================= */
+const SHOP_CATEGORIES = ["Home decor", "Lamps", "Gifts", "Desk & office", "Keychains", "Planters", "Toys & games", "Tools & parts"];
+function productFolder_() {
+  const props = PropertiesService.getScriptProperties();
+  const id = props.getProperty("PRODUCT_FOLDER_ID");
+  if (id) { try { return DriveApp.getFolderById(id); } catch (e) { /* deleted: make a new one */ } }
+  const f = child_(DriveApp.getFolderById(props.getProperty("FOLDER_ID")), "Shop photos");
+  props.setProperty("PRODUCT_FOLDER_ID", f.getId());
+  return f;
+}
+// pure: "Name #HEX" per line ↔ [{name, hex}]
+function parseColours(v) {
+  return String(v || "").split("\n").map((l) => l.trim()).filter(Boolean).map((l) => {
+    const m = l.match(/^(.*?)\s*(#[0-9A-Fa-f]{6})?$/);
+    return { name: clean(m[1], 30), hex: m[2] ? m[2].toUpperCase() : "" };
+  }).filter((c) => c.name).slice(0, 24);
+}
+// pure: "Name +₹" per line ↔ [{name, add}]  e.g. "Large (12 cm) +150"
+function parseOptions(v) {
+  return String(v || "").split("\n").map((l) => l.trim()).filter(Boolean).map((l) => {
+    const m = l.match(/^(.*?)\s*(?:\+\s*₹?\s*(\d+(?:\.\d+)?))?$/);
+    return { name: clean(m[1], 40), add: m[2] ? Number(m[2]) : 0 };
+  }).filter((o) => o.name).slice(0, 12);
+}
+function slugify(t) { return String(t || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "product"; }
+function productOut_(r) {
+  const v = r.v, photos = photoIds(v[9]), num = (x) => Number(x) || 0;
+  return { id: txt_(v[0]), title: txt_(v[1]), slug: slugify(txt_(v[1])), category: txt_(v[2]), description: txt_(v[3]), price: num(v[4]), was: num(v[5]),
+    materials: String(v[6] || "").split(",").map((x) => x.trim()).filter(Boolean), colours: parseColours(v[7]), options: parseOptions(v[8]),
+    photos: photos, images: photos.map((p) => "https://lh3.googleusercontent.com/d/" + p + "=w1400"), thumbs: photos.map((p) => "https://lh3.googleusercontent.com/d/" + p + "=w600"),
+    featured: txt_(v[10]) === "Yes", website: txt_(v[11]) !== "No", position: num(v[12]), size: txt_(v[13]), grams: num(v[14]), hours: num(v[15]),
+    ships: txt_(v[16]), personalise: txt_(v[17]), tags: String(v[18] || "").split(",").map((x) => x.trim()).filter(Boolean), orders: num(v[19]),
+    addedBy: txt_(v[20]), added: day_(v[21]) || txt_(v[21]), updated: txt_(v[22]) };
+}
+// pure: featured first, then by position, then newest
+function productOrder(a, b) {
+  return (b.featured - a.featured) || (a.position - b.position) || String(b.id).localeCompare(String(a.id));
+}
+// pure: what the website may see (no who-added, no hidden products)
+function publicProducts(list) {
+  return list.filter((p) => p.website && p.title && p.price > 0).sort(productOrder).map((p) => ({
+    id: p.id, slug: p.slug, title: p.title, category: p.category, description: p.description, price: p.price, was: p.was > p.price ? p.was : 0,
+    materials: p.materials, colours: p.colours, options: p.options, images: p.images, thumbs: p.thumbs, featured: p.featured, size: p.size,
+    grams: p.grams, hours: p.hours, ships: p.ships, personalise: p.personalise, tags: p.tags, orders: p.orders, added: p.added }));
+}
+function products_() {
+  const cache = CacheService.getScriptCache(), hit = cache.get("products");
+  if (hit) return JSON.parse(hit);
+  const ss = SpreadsheetApp.openById(PropertiesService.getScriptProperties().getProperty("SHEET_ID"));
+  const out = { ok: true, categories: SHOP_CATEGORIES, products: publicProducts(rows_(ss, ADMIN_TAB_TITLES.products, ADMIN_TABS.products.length, 1000).map(productOut_)) };
+  try { cache.put("products", JSON.stringify(out), 300); } catch (e) { /* too big to cache */ }
+  return out;
+}
+// pure: tidy what the app sends
+function checkProduct(d) {
+  const num = (x, max) => { const n = Number(x); return isFinite(n) && n > 0 ? Math.min(max, Math.round(n * 100) / 100) : 0; };
+  const title = clean(d.title, 80), price = num(d.price, 1000000);
+  if (!title) return { ok: false, error: "title", message: "Add a product name." };
+  if (!(price > 0)) return { ok: false, error: "price", message: "Add a price." };
+  const list = (a, max, n) => (Array.isArray(a) ? a : String(a || "").split(",")).map((x) => clean(x, n)).filter(Boolean).slice(0, max);
+  const colours = (Array.isArray(d.colours) ? d.colours : []).map((c) => ({ name: clean(c && c.name, 30), hex: /^#[0-9A-F]{6}$/i.test(String(c && c.hex || "")) ? String(c.hex).toUpperCase() : "" })).filter((c) => c.name).slice(0, 24);
+  const options = (Array.isArray(d.options) ? d.options : []).map((o) => ({ name: clean(o && o.name, 40), add: num(o && o.add, 100000) })).filter((o) => o.name).slice(0, 12);
+  const photos = (Array.isArray(d.photos) ? d.photos : []).map((x) => String(x || "").trim()).filter((x) => /^[\w-]{20,}$/.test(x)).slice(0, 10);
+  return { ok: true, p: { id: clean(d.id, 20), title: title, category: clean(d.category, 40) || "Gifts", description: clean(d.description, 3000), price: price,
+    was: num(d.was, 1000000) > price ? num(d.was, 1000000) : 0, materials: list(d.materials, 10, 30), colours: colours, options: options, photos: photos,
+    featured: !!d.featured, website: d.website !== false, size: clean(d.size, 60), grams: num(d.grams, 100000), hours: num(d.hours, 1000),
+    ships: clean(d.ships, 40) || "About 10 days", personalise: clean(d.personalise, 60), tags: list(d.tags, 12, 30) } };
+}
+function adminSaveProduct_(ss, d, who) {
+  const c = checkProduct(d || {});
+  if (!c.ok) return c;
+  const p = c.p;
+  ensureHeaders_(ss);
+  const sh = ss.getSheetByName(ADMIN_TAB_TITLES.products);
+  // photos must be ours (uploaded to the Shop photos folder); make them viewable so the website can show them
+  const folderId = productFolder_().getId();
+  p.photos = p.photos.filter((id) => {
+    try {
+      const f = DriveApp.getFileById(id), parents = f.getParents();
+      let ok = false;
+      while (parents.hasNext()) if (parents.next().getId() === folderId) ok = true;
+      if (ok) f.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+      return ok;
+    } catch (e) { return false; }
+  });
+  const values = [p.title, p.category, p.description, p.price, p.was || "", p.materials.join(", "),
+    p.colours.map((x) => (x.name + " " + x.hex).trim()).join("\n"), p.options.map((o) => o.name + (o.add ? " +" + o.add : "")).join("\n"),
+    p.photos.join("\n"), p.featured ? "Yes" : "No", p.website ? "Yes" : "No"].map(cell);
+  const tail = [p.size, p.grams || "", p.hours || "", p.ships, p.personalise, p.tags.join(", ")].map(cell);
+  let row = p.id ? findRow_(sh, 1, p.id) : 0, id = p.id;
+  if (row) {
+    const before = sh.getRange(row, 10).getValue();
+    sh.getRange(row, 2, 1, 11).setValues([values]);
+    sh.getRange(row, 14, 1, 6).setValues([tail]);
+    sh.getRange(row, 23).setValue(stamp_() + " · " + who.name);
+    // photos taken off the product go to the bin
+    photoIds(before).filter((x) => p.photos.indexOf(x) < 0).forEach((x) => { try { DriveApp.getFileById(x).setTrashed(true); } catch (e) { /* gone */ } });
+  } else {
+    id = shortId_("P");
+    const position = sh.getLastRow();   // new products go to the end
+    sh.appendRow([id].concat(values, [position], tail, [0, who.email, stamp_(), ""]));
+    row = sh.getLastRow();
+  }
+  CacheService.getScriptCache().remove("products");
+  return { ok: true, product: productOut_({ row: row, v: sh.getRange(row, 1, 1, ADMIN_TABS.products.length).getValues()[0] }) };
+}
+function adminDeleteProduct_(ss, d) {
+  const sh = ss.getSheetByName(ADMIN_TAB_TITLES.products), row = sh && d.id ? findRow_(sh, 1, d.id) : 0;
+  if (!row) return { ok: false, error: "notfound", message: "That product wasn't found." };
+  photoIds(sh.getRange(row, 10).getValue()).forEach((x) => { try { DriveApp.getFileById(x).setTrashed(true); } catch (e) { /* gone */ } });
+  sh.deleteRow(row);
+  CacheService.getScriptCache().remove("products");
+  return { ok: true };
+}
+// moves a product up (-1) or down (+1) in the shop order
+function adminMoveProduct_(ss, d) {
+  const sh = ss.getSheetByName(ADMIN_TAB_TITLES.products);
+  const list = rows_(ss, ADMIN_TAB_TITLES.products, ADMIN_TABS.products.length, 1000).map(productOut_).sort(productOrder);
+  const i = list.findIndex((p) => p.id === d.id), j = i + (Number(d.dir) < 0 ? -1 : 1);
+  if (i < 0 || j < 0 || j >= list.length) return { ok: true };
+  const moved = list.splice(i, 1)[0];
+  list.splice(j, 0, moved);
+  list.forEach((p, k) => { const row = findRow_(sh, 1, p.id); if (row) sh.getRange(row, 13).setValue(k + 1); });
+  CacheService.getScriptCache().remove("products");
+  return { ok: true };
+}
+function countProductOrder_(id) {
+  try {
+    const ss = SpreadsheetApp.openById(PropertiesService.getScriptProperties().getProperty("SHEET_ID"));
+    const sh = ss.getSheetByName(ADMIN_TAB_TITLES.products), row = sh ? findRow_(sh, 1, id) : 0;
+    if (!row) return;
+    const c = sh.getRange(row, 20);
+    c.setValue((Number(c.getValue()) || 0) + 1);
+    CacheService.getScriptCache().remove("products");
+  } catch (e) { console.error("product count", e); }
+}
+

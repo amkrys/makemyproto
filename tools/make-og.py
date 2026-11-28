@@ -19,6 +19,7 @@ PAGES = {
     "services":  ("3D design, printing <em>&amp; prototypes</em>", "CAD, prototypes, replacement parts, gifts and student projects", "Kya banwana hai?"),
     "guide":     ("3D printing guide <em>&amp; FAQ</em>", "Design tips and clear answers to 22 common questions", "Pehle padh lo 😉"),
     "community": ("3D Adda: <em>free</em> 3D help", "A free WhatsApp community for anyone into 3D printing", "No selling, no spam. Bas madad."),
+    "shop":      ("Ready-made, <em>printed fresh</em>", "Lamps, gifts, keychains and planters", "Order on WhatsApp 🛍️"),
     "media":     ("Inside the <em>workshop</em>", "Reels, behind-the-scenes clips, prints and vlogs", "Proto Diaries 🎬"),
     "about":     ("Two friends. One printer. <em>Lots of chai.</em>", "Meet the makers behind MakeMeProto", "Hi! Main Proto 👋"),
     "contact":   ("Let's <em>make it.</em>", "WhatsApp, email or Instagram. Real humans reply.", "Hum sach mein reply karte hain 🤞"),
