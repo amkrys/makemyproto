@@ -496,8 +496,8 @@ const DEFAULT_OPS_SETTINGS = {
   // WhatsApp messages the app fills in. {name} {ref} {link} {courier} {tracking} are replaced.
   templates: {
     "New": "Hi {name}! MakeMeProto here, about your request {ref}.",
-    "Quote sent": "Hi {name}! Your quote for order {ref} is ready. Shall we go ahead?",
-    "Confirmed": "Hi {name}! Your order {ref} is confirmed. We'll start printing soon.\n\nTrack it any time: {link}",
+    "Quote sent": "Hi {name}! Your quote for order {ref} is ready. Delivery takes about 10 days from your advance. Shall we go ahead?",
+    "Confirmed": "Hi {name}! Your order {ref} is confirmed. It will reach you in about 10 days.\n\nTrack it any time: {link}",
     "Printing": "Hi {name}! Your order {ref} is on the printer now.\n\nTrack it any time: {link}",
     "Ready": "Hi {name}! Your order {ref} is ready. Pickup or delivery?\n\nTrack it any time: {link}",
     "Shipped": "Hi {name}! Your order {ref} is on its way with {courier} (tracking no. {tracking}).\n\nTrack it any time: {link}",
@@ -785,12 +785,23 @@ function adminUpdateOrder_(ss, d, who) {
   [["update", 16, 500], ["courier", 17, 60], ["tracking", 18, 80], ["expected", 19, 40]].forEach(([k, col, max]) => {
     if (d[k] != null) sh.getRange(row, col).setValue(cell(clean(d[k], max)));
   });
+  // once an order is confirmed, the customer sees a delivery date on Track order: about 10 days, unless one was set by hand
+  if (changed && /^(Confirmed|Printing)$/.test(String(d.status)) && !String(sh.getRange(row, 19).getValue()).trim()) {
+    sh.getRange(row, 19).setValue(expectedBy(new Date(), DELIVERY_DAYS));
+  }
   const order = orderOut_({ row: row, v: sh.getRange(row, 1, 1, TABS.quote.length).getValues()[0] });
   let auto = [];
   if (changed && who) { try { auto = autoForOrder_(ss, order, who); } catch (e) { console.error("auto", e); } }
   return { ok: true, order: order, auto: auto };
 }
 
+// Orders take about this many days to reach the customer, counted from the advance
+const DELIVERY_DAYS = 10;
+// pure: "8 Dec 2026", [days] after [from]
+function expectedBy(from, days) {
+  const d = new Date(from.getTime() + days * 86400000);
+  return d.getDate() + " " + ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][d.getMonth()] + " " + d.getFullYear();
+}
 // pure: "85 g each", "85g", "1.2 kg" → grams per piece
 function parseGrams(w) {
   const m = String(w || "").replace(/,/g, "").match(/(\d+(?:\.\d+)?)\s*(kg|g)?/i);
@@ -980,7 +991,16 @@ function pricing_() {
   return out;
 }
 // pure
+// WhatsApp texts as they were before delivery became "about 10 days": saved copies that were never edited get the new wording
+const OLD_TEMPLATES = {
+  "Quote sent": "Hi {name}! Your quote for order {ref} is ready. Shall we go ahead?",
+  "Confirmed": "Hi {name}! Your order {ref} is confirmed. We'll start printing soon.\n\nTrack it any time: {link}",
+};
 function mergeSettings(def, saved) {
+  if (saved && saved.templates) {
+    saved = Object.assign({}, saved, { templates: Object.assign({}, saved.templates) });
+    Object.keys(OLD_TEMPLATES).forEach((k) => { if (saved.templates[k] === OLD_TEMPLATES[k]) delete saved.templates[k]; });
+  }
   const out = JSON.parse(JSON.stringify(def));
   Object.keys(saved || {}).forEach((k) => {
     if (!(k in out)) return;
