@@ -1,13 +1,11 @@
 /* =========================================================
-   Fixed gallery items that live in the website itself (the animated-logo reel).
-   Everything else on the Gallery is posted from the MakeMeProto Ops app (More → Post media):
-   add, hide or delete real posts there.
-   Items marked  sample: true  are placeholders for test sites only (media.html?sample=1);
-   they never show on makemeproto.com.
+   SAMPLE gallery content, for test sites only (media.html?sample=1 on a test site).
+   The live Gallery shows only posts managed in the MakeMeProto Ops app (More → Website gallery),
+   including the animated-logo reel. Add, edit, pin, hide or delete posts there, not here.
    ========================================================= */
 window.MEDIA = [
   {
-    type: "bts", title: "Humara logo zinda ho gaya ✨", titleEn: "Our logo comes to life ✨",
+    sample: true, type: "bts", title: "Humara logo zinda ho gaya ✨", titleEn: "Our logo comes to life ✨",
     date: "2026-11-20", duration: "0:04", video: "assets/brand/makemeproto-logo-animated-4k.mp4", emoji: "✨",
     caption: "Nozzle se nikla filament, aur ban gaya makemeproto. Humara naya animated logo.",
     captionEn: "Filament out of the nozzle, and makemeproto is born. Our new animated logo.",

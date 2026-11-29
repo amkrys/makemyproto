@@ -1246,12 +1246,13 @@ function mediaThumb(m, cls = "mcard__media") {
 function initGallery() {
   const grid = $("#mediaGrid");
   const vlogList = $("#vlogList");
-  const sortMedia = (arr) => arr.slice().sort((a, b) => (a.soon === b.soon ? String(b.date).localeCompare(String(a.date)) : a.soon ? 1 : -1));
-  // The live Gallery shows posts from the Ops app (Post media) plus the few fixed items in js/media-data.js
-  // (the logo reel). Items marked sample: true there only show on test sites with ?sample=1.
+  // pinned first (set in the app), "coming soon" last, newest first in between
+  const sortMedia = (arr) => arr.slice().sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0)
+    || (a.soon === b.soon ? String(b.date).localeCompare(String(a.date)) : a.soon ? 1 : -1));
+  // Everything on the live Gallery is managed in the Ops app (More → Website gallery), the logo reel included.
+  // js/media-data.js is only sample content for test sites (?sample=1).
   const SAMPLE = /\.github\.io$|^localhost$|^127\./.test(location.hostname) && /[?&]sample=1\b/.test(location.search);
-  const fixed = (window.MEDIA || []).filter((m) => SAMPLE || !m.sample);
-  let list = sortMedia(fixed);
+  let list = SAMPLE ? sortMedia(window.MEDIA || []) : [];
   let loading = !SAMPLE && !!CONFIG.forms?.endpoint;
   if (!grid && !vlogList) return;
   let filter = "all", shown = [];
@@ -1386,8 +1387,7 @@ function initGallery() {
       .then((r) => r.json())
       .then((res) => {
         const items = (res && res.ok && Array.isArray(res.items) ? res.items : []).filter((m) => m && m.title && MEDIA_TYPES[m.type]);
-        const ids = new Set(items.map((m) => m.id));
-        list = sortMedia(items.concat(fixed.filter((m) => !m.id || !ids.has(m.id))));
+        list = sortMedia(items);
         loading = false;
         render();
         if (!opened) openFromHash();
