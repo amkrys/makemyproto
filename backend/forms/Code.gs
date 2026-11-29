@@ -891,7 +891,6 @@ function checkExpense(d) {
   // one from the list, or the team's own (e.g. "Electricity"); "Settle up" is kept for settling balances
   const category = settle ? SETTLE_CATEGORY : clean(d.category, 40);
   if (!category) return { ok: false, error: "category", message: "Pick a category." };
-  if (d.method && PAY_METHODS.indexOf(String(d.method)) < 0) return { ok: false, error: "method", message: "Pick a payment method." };
   const paidBy = clean(d.paidBy, 40);
   const sp = checkSplit(d.split);
   if (!sp.ok) return sp;
@@ -913,7 +912,7 @@ function adminAddExpense_(ss, d, who) {
   const c = checkExpense(d);
   if (!c.ok) return c;
   const sh = ss.getSheetByName(ADMIN_TAB_TITLES.expenses), id = shortId_("E");
-  sh.appendRow([id, String(d.date), c.amount, cell(c.category), cell(c.paidBy || who.name), String(d.method || ""), cell(clean(d.note, 200)), who.email, stamp_(), cell(c.split)]);
+  sh.appendRow([id, String(d.date), c.amount, cell(c.category), cell(c.paidBy || who.name), cell(clean(d.method, 30)), cell(clean(d.note, 200)), who.email, stamp_(), cell(c.split)]);
   sh.getRange(sh.getLastRow(), 2).setNumberFormat("dd MMM yyyy");
   return { ok: true, id: id };
 }
@@ -922,7 +921,7 @@ function adminUpdateExpense_(ss, d, who) {
   if (!c.ok) return c;
   const sh = ss.getSheetByName(ADMIN_TAB_TITLES.expenses), row = d.id ? findRow_(sh, 1, d.id) : 0;
   if (!row) return { ok: false, error: "notfound", message: "That expense wasn't found. It may have been deleted." };
-  sh.getRange(row, 2, 1, 6).setValues([[String(d.date), c.amount, cell(c.category), cell(c.paidBy || who.name), String(d.method || ""), cell(clean(d.note, 200))]]);
+  sh.getRange(row, 2, 1, 6).setValues([[String(d.date), c.amount, cell(c.category), cell(c.paidBy || who.name), cell(clean(d.method, 30)), cell(clean(d.note, 200))]]);
   sh.getRange(row, 2).setNumberFormat("dd MMM yyyy");
   sh.getRange(row, 10).setValue(cell(c.split));
   return { ok: true, id: String(d.id) };
@@ -1084,7 +1083,6 @@ function checkPayment(d) {
   if (!(amount > 0 && amount < 10000000)) return { ok: false, error: "amount", message: "Enter an amount above ₹0." };
   if (!/^\d{4}-\d{2}-\d{2}$/.test(String(d.date || ""))) return { ok: false, error: "date", message: "Pick a date." };
   if (PAYMENT_TYPES.indexOf(String(d.type)) < 0) return { ok: false, error: "type", message: "Pick advance, full payment, balance or refund." };
-  if (d.method && PAY_METHODS.indexOf(String(d.method)) < 0) return { ok: false, error: "method", message: "Pick a payment method." };
   if (!clean(d.ref, 20) && !clean(d.customer, 60)) return { ok: false, error: "who", message: "Pick an order or add the customer's name." };
   return { ok: true, amount: String(d.type) === "Refund" ? -amount : amount };
 }
@@ -1093,7 +1091,7 @@ function adminAddPayment_(ss, d, who) {
   if (!c.ok) return c;
   const sh = ss.getSheetByName(ADMIN_TAB_TITLES.payments), id = shortId_("P");
   sh.appendRow([id, String(d.date), c.amount, cell(clean(d.ref, 20).toUpperCase()), cell(clean(d.customer, 60)), digits(d.phone).slice(-10), String(d.type),
-    String(d.method || ""), cell(clean(d.note, 200)), who.email, stamp_()]);
+    cell(clean(d.method, 30)), cell(clean(d.note, 200)), who.email, stamp_()]);
   sh.getRange(sh.getLastRow(), 2).setNumberFormat("dd MMM yyyy");
   return { ok: true, id: id };
 }
@@ -1241,7 +1239,8 @@ function checkNewOrder(d) {
   const name = clean(d.name, 80), phone = digits(d.phone);
   if (!name) return { ok: false, error: "name", message: "Add the customer's name." };
   if (phone && !validPhone(phone)) return { ok: false, error: "phone", message: "That phone number doesn't look right." };
-  const channel = ORDER_CHANNELS.indexOf(String(d.channel)) >= 0 ? String(d.channel) : "Other";
+  // one of ORDER_CHANNELS or the team's own ("Other" in the app lets them type it); "·" separates parts of the note, so it's swapped out
+  const channel = clean(d.channel, 30).replace(/·/g, "-") || "Other";
   const qty = Math.max(1, Math.min(100000, Math.round(Number(d.quantity) || 1)));
   const est = Number(String(d.estimate || "").replace(/[^\d.]/g, "")) || 0;
   return { ok: true, name: name, phone: phone, channel: channel, quantity: qty, estimate: est > 0 ? "₹" + est : "",
@@ -1322,15 +1321,17 @@ function logOut_(r) {
 function checkLog(d) {
   const printer = clean(d.printer, 40);
   if (!printer) return { ok: false, error: "printer", message: "Pick the printer." };
-  if (SERVICE_TYPES.indexOf(String(d.type)) < 0) return { ok: false, error: "type", message: "Pick what was done." };
+  // one of SERVICE_TYPES or the team's own (typed after picking "Other" in the app)
+  const type = clean(d.type, 40);
+  if (!type) return { ok: false, error: "type", message: "Pick what was done." };
   if (!/^\d{4}-\d{2}-\d{2}$/.test(String(d.date || ""))) return { ok: false, error: "date", message: "Pick a date." };
-  return { ok: true, printer: printer, type: String(d.type), date: String(d.date), note: clean(d.note, 300), cost: Math.max(0, Math.round((Number(d.cost) || 0) * 100) / 100) };
+  return { ok: true, printer: printer, type: type, date: String(d.date), note: clean(d.note, 300), cost: Math.max(0, Math.round((Number(d.cost) || 0) * 100) / 100) };
 }
 function adminAddLog_(ss, d, who) {
   const c = checkLog(d);
   if (!c.ok) return c;
   const sh = ss.getSheetByName(ADMIN_TAB_TITLES.printlog), id = shortId_("L");
-  sh.appendRow([id, c.date, cell(c.printer), c.type, cell(c.note), c.cost, who.email, stamp_()]);
+  sh.appendRow([id, c.date, cell(c.printer), cell(c.type), cell(c.note), c.cost, who.email, stamp_()]);
   sh.getRange(sh.getLastRow(), 2).setNumberFormat("dd MMM yyyy");
   return { ok: true, id: id };
 }
