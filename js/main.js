@@ -1247,10 +1247,11 @@ function initGallery() {
   const grid = $("#mediaGrid");
   const vlogList = $("#vlogList");
   const sortMedia = (arr) => arr.slice().sort((a, b) => (a.soon === b.soon ? String(b.date).localeCompare(String(a.date)) : a.soon ? 1 : -1));
-  // Everything on the live Gallery comes from the Ops app (Post media). The list in js/media-data.js is only
-  // sample content for test sites (?sample=1), so the design can be checked before real posts exist.
+  // The live Gallery shows posts from the Ops app (Post media) plus the few fixed items in js/media-data.js
+  // (the logo reel). Items marked sample: true there only show on test sites with ?sample=1.
   const SAMPLE = /\.github\.io$|^localhost$|^127\./.test(location.hostname) && /[?&]sample=1\b/.test(location.search);
-  let list = SAMPLE ? sortMedia(window.MEDIA || []) : [];
+  const fixed = (window.MEDIA || []).filter((m) => SAMPLE || !m.sample);
+  let list = sortMedia(fixed);
   let loading = !SAMPLE && !!CONFIG.forms?.endpoint;
   if (!grid && !vlogList) return;
   let filter = "all", shown = [];
@@ -1385,7 +1386,8 @@ function initGallery() {
       .then((r) => r.json())
       .then((res) => {
         const items = (res && res.ok && Array.isArray(res.items) ? res.items : []).filter((m) => m && m.title && MEDIA_TYPES[m.type]);
-        list = sortMedia(items);
+        const ids = new Set(items.map((m) => m.id));
+        list = sortMedia(items.concat(fixed.filter((m) => !m.id || !ids.has(m.id))));
         loading = false;
         render();
         if (!opened) openFromHash();

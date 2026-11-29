@@ -1,7 +1,9 @@
 /* =========================================================
-   SAMPLE gallery content, for test sites only (open media.html?sample=1 on a test site).
-   The live Gallery shows only posts published from the MakeMeProto Ops app (More → Post media),
-   so add, hide, edit or delete real posts there, not here.
+   Fixed gallery items that live in the website itself (the animated-logo reel).
+   Everything else on the Gallery is posted from the MakeMeProto Ops app (More → Post media):
+   add, hide or delete real posts there.
+   Items marked  sample: true  are placeholders for test sites only (media.html?sample=1);
+   they never show on makemeproto.com.
    ========================================================= */
 window.MEDIA = [
   {
