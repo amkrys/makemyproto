@@ -515,12 +515,67 @@ function admin_(b) {
   if (action === "login") return adminLogin_(b);
   const who = adminSession_(b.session);
   if (!who) return { ok: false, error: "auth", message: "Please sign in again." };
+  // the role is looked up on every request, so removing someone from the team signs them out straight away
+  who.role = roleOf(who.email, ownerEmails_(), teamList_());
+  if (!who.role) { PropertiesService.getScriptProperties().deleteProperty(sessionKey_(b.session)); return { ok: false, error: "auth", message: who.email + " no longer has access. Ask an owner." }; }
   if (action === "logout") { PropertiesService.getScriptProperties().deleteProperty(sessionKey_(b.session)); return { ok: true }; }
   const ss = SpreadsheetApp.openById(PropertiesService.getScriptProperties().getProperty("SHEET_ID"));
   ensureHeaders_(ss);
   const d = b.data || {};
   if (action === "all") return adminAll_(ss, who);
-  return adminAction_(ss, action, d, who);
+  if (!canDo(who.role, action)) return { ok: false, error: "forbidden", message: "Only an owner can see or change money." };
+  return forRole(who.role, action, adminAction_(ss, action, d, who));
+}
+
+/* ---- team: owners (ADMIN_EMAILS) see everything; team members, added by an owner in the app, see no money ---- */
+const OWNER_ONLY = ["expenses", "addExpense", "updateExpense", "deleteExpense", "payments", "addPayment", "deletePayment",
+  "documents", "issueDocument", "saveSettings", "team", "saveTeam"];
+function ownerEmails_() { return String(PropertiesService.getScriptProperties().getProperty("ADMIN_EMAILS") || "").toLowerCase().split(/[,\s]+/).filter(Boolean); }
+function teamList_() {
+  try { const t = JSON.parse(PropertiesService.getScriptProperties().getProperty("TEAM") || "[]"); return Array.isArray(t) ? t : []; } catch (e) { return []; }
+}
+// pure: "owner", "team", or "" (no access)
+function roleOf(email, owners, team) {
+  const e = String(email || "").toLowerCase();
+  if (!e) return "";
+  if (owners.indexOf(e) >= 0) return "owner";
+  return team.some((m) => String(m.email || "").toLowerCase() === e) ? "team" : "";
+}
+// pure
+function canDo(role, action) { return role === "owner" || OWNER_ONLY.indexOf(action) < 0; }
+// pure: takes the money out of what a team member gets back
+function forRole(role, action, r) {
+  if (role === "owner" || !r || !r.ok) return r;
+  if (action === "summary") {
+    const x = Object.assign({}, r);
+    ["monthExpenses", "monthIncome", "monthProfit", "toCollect"].forEach((k) => delete x[k]);
+    x.reminders = (r.reminders || []).filter((m) => m.kind !== "money");
+    x.recentOrders = (r.recentOrders || []).map((o) => Object.assign({}, o, { estimate: "" }));
+    return x;
+  }
+  if (action === "orders") return Object.assign({}, r, { money: {} });
+  return r;
+}
+function adminTeam_() { return { ok: true, owners: ownerEmails_(), team: teamList_() }; }
+// pure
+function checkTeam(list, owners) {
+  if (!Array.isArray(list)) return { ok: false, error: "team", message: "Nothing to save." };
+  const out = [], seen = {};
+  for (const m of list.slice(0, 30)) {
+    const email = String((m && m.email) || "").toLowerCase().trim(), name = clean(m && m.name, 40);
+    if (!email) continue;
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return { ok: false, error: "email", message: email + " doesn't look like an email." };
+    if (owners.indexOf(email) >= 0 || seen[email]) continue;   // owners are owners already; no duplicates
+    seen[email] = true;
+    out.push({ email: email, name: name });
+  }
+  return { ok: true, team: out };
+}
+function adminSaveTeam_(d) {
+  const c = checkTeam(d.team, ownerEmails_());
+  if (!c.ok) return c;
+  PropertiesService.getScriptProperties().setProperty("TEAM", JSON.stringify(c.team));
+  return { ok: true, owners: ownerEmails_(), team: c.team };
 }
 
 // Everything the app shows, in one request. The app used to send 14 at once; Google slows those down
@@ -528,18 +583,20 @@ function admin_(b) {
 const ALL_PARTS = ["settings", "summary", "orders", "inbox", "expenses", "stock", "payments", "documents", "tasks", "jobs", "media", "supplies", "printerLog", "products", "appVersion"];
 function adminAll_(ss, who) {
   const parts = {}, failed = [];
-  ALL_PARTS.forEach((p) => {
+  ALL_PARTS.filter((p) => canDo(who.role, p)).forEach((p) => {
     try {
-      const r = adminAction_(ss, p, {}, who);
+      const r = forRole(who.role, p, adminAction_(ss, p, {}, who));
       if (r && r.ok) parts[p] = r; else failed.push(p);
     } catch (e) { console.error("all/" + p, e); failed.push(p); }
   });
-  return { ok: true, parts: parts, failed: failed };
+  return { ok: true, parts: parts, failed: failed, role: who.role };
 }
 
 function adminAction_(ss, action, d, who) {
   switch (action) {
-    case "me": return { ok: true, email: who.email, name: who.name };
+    case "me": return { ok: true, email: who.email, name: who.name, role: who.role };
+    case "team": return adminTeam_();
+    case "saveTeam": return adminSaveTeam_(d);
     case "summary": return adminSummary_(ss);
     case "orders": { const orders = rows_(ss, TAB_TITLES.quote, TABS.quote.length, 400).map(orderOut_); return { ok: true, orders: orders, money: orderMoney_(ss, orders) }; }
     case "updateOrder": return adminUpdateOrder_(ss, d, who);
@@ -599,8 +656,9 @@ function adminLogin_(b) {
   if (tries > 30) return { ok: false, error: "busy", message: "Too many sign-in attempts. Try again in 10 minutes." };
   cache.put("loginTries", String(tries + 1), 600);
   const clientId = String(props.getProperty("GOOGLE_WEB_CLIENT_ID") || "").trim();
-  const admins = String(props.getProperty("ADMIN_EMAILS") || "").toLowerCase().split(/[,\s]+/).filter(Boolean);
-  if (!clientId || !admins.length) return { ok: false, error: "setup", message: "The app isn't set up yet: add ADMIN_EMAILS and GOOGLE_WEB_CLIENT_ID in Script properties." };
+  const owners = ownerEmails_();
+  const admins = owners.concat(teamList_().map((m) => String(m.email || "").toLowerCase()));
+  if (!clientId || !owners.length) return { ok: false, error: "setup", message: "The app isn't set up yet: add ADMIN_EMAILS and GOOGLE_WEB_CLIENT_ID in Script properties." };
   const token = String(b.idToken || "");
   if (!/^[\w-]+\.[\w-]+\.[\w-]+$/.test(token)) return { ok: false, error: "token", message: "Sign-in failed. Please try again." };
   const res = UrlFetchApp.fetch("https://oauth2.googleapis.com/tokeninfo?id_token=" + encodeURIComponent(token), { muteHttpExceptions: true });
@@ -614,7 +672,7 @@ function adminLogin_(b) {
   const session = (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, "");
   const exp = now + SESSION_DAYS * 86400000;
   props.setProperty(sessionKey_(session), JSON.stringify({ email: check.email, name: check.name, exp: exp }));
-  return { ok: true, session: session, email: check.email, name: check.name, expires: exp };
+  return { ok: true, session: session, email: check.email, name: check.name, expires: exp, role: roleOf(check.email, owners, teamList_()) };
 }
 
 // pure: is this Google token for our app, fresh, verified, and one of our admins?
@@ -1192,14 +1250,27 @@ function adminSaveJob_(ss, d, who) {
   }
   return { ok: true, id: id };
 }
+// pure: what a finished job really used. Defaults to the job's own spool and grams.
+function jobUse(job, d) {
+  const g = Number(d.grams);
+  return {
+    grams: d.grams != null && isFinite(g) && g >= 0 ? Math.min(Math.round(g), 100000) : job.grams,
+    spoolId: d.spoolId != null ? clean(d.spoolId, 20) : job.spoolId,
+  };
+}
 function adminJobStatus_(ss, d, who) {
   const status = String(d.status);
   if (JOB_STATUSES.indexOf(status) < 0) return { ok: false, error: "status", message: "Unknown status." };
   const sh = ss.getSheetByName(ADMIN_TAB_TITLES.jobs), row = d.id ? findRow_(sh, 1, d.id) : 0;
   if (!row) return { ok: false, error: "notfound", message: "That job wasn't found." };
   const job = jobOut_({ row: row, v: sh.getRange(row, 1, 1, ADMIN_TABS.jobs.length).getValues()[0] });
+  // when a print ends (done or failed), the app says what was really used: grams and which spool
+  const used = jobUse(job, d);
+  const takeOff = used.spoolId && used.grams > 0 && ((status === "Done" && job.status !== "Done") || (status === "Failed" && d.grams != null && job.status !== "Failed"));
   sh.getRange(row, 8).setValue(status);
   sh.getRange(row, 13).setValue(who.email);
+  if (used.spoolId !== job.spoolId) sh.getRange(row, 5).setValue(used.spoolId);
+  if (status === "Failed" && d.grams != null) sh.getRange(row, 12).setValue(cell(clean(("Failed print used " + used.grams + " g. " + job.note).trim(), 300)));
   let spool = null;
   if (status === "Printing") {
     sh.getRange(row, 10).setValue(new Date()).setNumberFormat("dd MMM yyyy, HH:mm");
@@ -1208,16 +1279,14 @@ function adminJobStatus_(ss, d, who) {
       if (orow && ["New", "Quote sent", "Confirmed"].indexOf(String(qs.getRange(orow, 3).getValue())) >= 0) qs.getRange(orow, 3).setValue("Printing");
     }
   }
-  if (status === "Done" && job.status !== "Done") {
-    sh.getRange(row, 11).setValue(new Date()).setNumberFormat("dd MMM yyyy, HH:mm");
-    if (job.spoolId && job.grams > 0) {   // take the filament off the spool
-      const ss2 = ss.getSheetByName(ADMIN_TAB_TITLES.stock), srow = findRow_(ss2, 1, job.spoolId);
-      if (srow) {
-        const left = Math.max(0, (Number(ss2.getRange(srow, 6).getValue()) || 0) - job.grams);
-        ss2.getRange(srow, 6).setValue(left);
-        ss2.getRange(srow, 9, 1, 2).setValues([[stamp_(), who.email]]);
-        spool = { id: job.spoolId, remaining: left };
-      }
+  if (status === "Done" && job.status !== "Done") sh.getRange(row, 11).setValue(new Date()).setNumberFormat("dd MMM yyyy, HH:mm");
+  if (takeOff) {   // take the filament off the spool (a failed print used filament too)
+    const ss2 = ss.getSheetByName(ADMIN_TAB_TITLES.stock), srow = findRow_(ss2, 1, used.spoolId);
+    if (srow) {
+      const left = Math.max(0, (Number(ss2.getRange(srow, 6).getValue()) || 0) - used.grams);
+      ss2.getRange(srow, 6).setValue(left);
+      ss2.getRange(srow, 9, 1, 2).setValues([[stamp_(), who.email]]);
+      spool = { id: used.spoolId, remaining: left };
     }
   }
   return { ok: true, spool: spool };
