@@ -532,8 +532,9 @@ input[type="range"] { accent-color: var(--accent); width: 100%; }
   .rules { grid-template-columns: repeat(2, 1fr); }
   .nav__links { gap: 20px; }
 }
-@media (max-width: 1180px) and (min-width: 861px) { .scribble--hero { display: none; } }
-@media (max-width: 860px) {
+/* the menu: nine links only fit in one row above ~1040px; below that the menu button takes over
+   (at 860px it used to wrap "Instant price", "About us" and the logo onto two lines on tablets) */
+@media (max-width: 1040px) {
   .nav__toggle { display: block; }
   .nav__links {
     position: fixed; inset: 72px 0 auto 0; flex-direction: column; align-items: stretch; gap: 0;
@@ -544,6 +545,10 @@ input[type="range"] { accent-color: var(--accent); width: 100%; }
   .nav__links a:not(.btn) { padding: 14px 4px; border-bottom: 1px solid var(--line); font-size: 1.05rem; }
   .nav__links a:not(.btn)::after { display: none; }
   .nav__links .btn { margin-top: 16px; }
+  .nav__links a { white-space: nowrap; }
+}
+@media (max-width: 1180px) and (min-width: 861px) { .scribble--hero { display: none; } }
+@media (max-width: 860px) {
   .hero__grid { grid-template-columns: 1fr; gap: 40px; }
   .why, .faq, .contact, .makers__grid { grid-template-columns: 1fr; gap: 28px; }
   .printer { width: min(100%, 360px); }
@@ -1178,7 +1183,7 @@ input[type="range"] { accent-color: var(--accent); width: 100%; }
 /* "new!" badge in the nav */
 .nav__new { position: relative; }
 .nav__new i { position: absolute; top: -14px; right: -18px; font-style: normal; font-size: 1rem; color: var(--accent); transform: rotate(12deg); pointer-events: none; }
-@media (max-width: 860px) { .nav__new i { position: static; margin-left: 6px; display: inline-block; } }
+@media (max-width: 1040px) { .nav__new i { position: static; margin-left: 6px; display: inline-block; } }
 @media (max-width: 560px) { .cnote { font-size: 1.02rem; top: 20px; right: 14px; } .scrollcue { font-size: 1.15rem; } }
 .why__list li { padding-left: 42px; }
 .why__list li::before { top: 22px; }
@@ -1340,7 +1345,7 @@ input[type="range"] { accent-color: var(--accent); width: 100%; }
 .langbtn span { padding: 6px 10px; border-radius: 999px; color: var(--muted); transition: background .2s, color .2s; }
 .langbtn span.on { background: var(--ink); color: var(--paper); }
 .langbtn:hover { border-color: var(--ink); }
-@media (max-width: 860px) { .langbtn { margin-left: auto; margin-right: 10px; } }
+@media (max-width: 1040px) { .langbtn { margin-left: auto; margin-right: 10px; } }
 .tryme { display: none !important; }
 
 /* the guide */
@@ -2551,3 +2556,6 @@ body[data-page="product"] .price-float, body[data-page="shop"] .price-float { di
 @media (max-width: 640px) {
   .snap--product .snap__cap b { font-size: 1.12rem; }
 }
+/* the logo and menu words never break onto two lines */
+.logo { white-space: nowrap; flex: none; }
+.nav__links a { white-space: nowrap; }
