@@ -1246,8 +1246,14 @@ function mediaThumb(m, cls = "mcard__media") {
 function initGallery() {
   const grid = $("#mediaGrid");
   const vlogList = $("#vlogList");
-  const sortMedia = (arr) => arr.slice().sort((a, b) => (a.soon === b.soon ? String(b.date).localeCompare(String(a.date)) : a.soon ? 1 : -1));
-  let list = sortMedia(window.MEDIA || []);
+  // pinned first (set in the app), "coming soon" last, newest first in between
+  const sortMedia = (arr) => arr.slice().sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0)
+    || (a.soon === b.soon ? String(b.date).localeCompare(String(a.date)) : a.soon ? 1 : -1));
+  // Everything on the live Gallery is managed in the Ops app (More → Website gallery), the logo reel included.
+  // js/media-data.js is only sample content for test sites (?sample=1).
+  const SAMPLE = /\.github\.io$|^localhost$|^127\./.test(location.hostname) && /[?&]sample=1\b/.test(location.search);
+  let list = SAMPLE ? sortMedia(window.MEDIA || []) : [];
+  let loading = !SAMPLE && !!CONFIG.forms?.endpoint;
   if (!grid && !vlogList) return;
   let filter = "all", shown = [];
   const box = $("#mediaBox"), stage = $("#mboxStage");
@@ -1269,7 +1275,8 @@ function initGallery() {
     if (grid) {
       shown = list.filter((m) => filter === "all" || m.type === filter);
       grid.innerHTML = shown.length ? shown.map(card).join("")
-        : `<p class="mgrid__empty">${T("Yahan abhi kuch nahi hai. Jaldi aayega! 🎬", "Nothing here yet. Coming soon! 🎬")}</p>`;
+        : loading ? `<p class="mgrid__empty">${T("Load ho raha hai…", "Loading…")}</p>`
+        : `<p class="mgrid__empty">${T("Yahan abhi kuch nahi hai. Jaldi aayega! 🎬", "Nothing here yet. Coming soon! 🎬")} <a href="https://instagram.com/makemeproto" target="_blank" rel="noopener">${T("Tab tak Instagram pe dekho →", "Meanwhile, see us on Instagram →")}</a></p>`;
       $$("#mediaFilter .mfilter__btn").forEach((b) => {
         const n = b.dataset.filter === "all" ? list.length : list.filter((m) => m.type === b.dataset.filter).length;
         $("b", b).textContent = n;
@@ -1375,19 +1382,19 @@ function initGallery() {
   const opened = openFromHash();
 
   // posts published from the MakeMeProto Ops app (photos and videos kept in Google Drive)
-  if (CONFIG.forms?.endpoint) {
+  if (!SAMPLE && CONFIG.forms?.endpoint) {
     fetch(CONFIG.forms.endpoint, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify({ form: "gallery" }) })
       .then((r) => r.json())
       .then((res) => {
         const items = (res && res.ok && Array.isArray(res.items) ? res.items : []).filter((m) => m && m.title && MEDIA_TYPES[m.type]);
-        if (!items.length) return;
-        const ids = new Set(items.map((m) => m.id));
-        // once real posts exist, the placeholder samples step aside
-        list = sortMedia(items.concat((window.MEDIA || []).filter((m) => !m.sample && !ids.has(m.id))));
+        // an older backend doesn't know about the logo reel yet: show the built-in one until it's deployed
+        const builtIn = res && res.managed ? [] : (window.MEDIA || []).filter((m) => m.builtIn && !items.some((x) => x.id === m.id));
+        list = sortMedia(items.concat(builtIn));
+        loading = false;
         render();
         if (!opened) openFromHash();
       })
-      .catch(() => { /* offline or blocked: the built-in list still shows */ });
+      .catch(() => { loading = false; render(); });
   }
 }
 
@@ -1709,6 +1716,54 @@ function initCompare() {
 }
 
 /* ---------- 3D Adda: community help ---------- */
+/* ---------- home: the photos in the first screen are real products from the Shop ----------
+   A random pick on every visit, from products that have a photo, each from a different category
+   when possible. Shows the saved list at once (the Shop page keeps it), then checks the latest:
+   the pick only changes if one of the products was removed. If nothing loads, the drawings stay. */
+function initHeroProducts() {
+  const snaps = $$(".intro__snaps .snap");
+  if (!snaps.length) return;
+  const KEY = "mmp-shop";
+  const shuffle = (a) => { for (let i = a.length - 1; i > 0; i--) { const k = Math.floor(Math.random() * (i + 1)); [a[i], a[k]] = [a[k], a[i]]; } return a; };
+  const pick = (list) => {
+    const pool = shuffle(list.filter((p) => p.thumbs && p.thumbs.length));
+    const out = [], cats = new Set();
+    pool.forEach((p) => { if (out.length < snaps.length && !cats.has(p.category)) { out.push(p); cats.add(p.category); } });
+    pool.forEach((p) => { if (out.length < snaps.length && !out.includes(p)) out.push(p); });
+    return out;
+  };
+  let chosen = [];
+  const render = () => chosen.forEach((p, i) => {
+    const a = snaps[i], art = $(".tile__art", a), cap = $(".snap__cap", a);
+    a.href = `product.html?id=${encodeURIComponent(p.id)}&n=${encodeURIComponent(p.slug || "")}`;
+    a.classList.add("snap--product");
+    art.innerHTML = `<img src="${escHtml(p.thumbs[0])}" alt="${escHtml(p.title)}" decoding="async" fetchpriority="${i ? "auto" : "high"}">`;
+    cap.innerHTML = `<b>${escHtml(p.title)}</b><i class="mono">${inr(p.price)}${p.options && p.options.length ? "+" : ""}</i>`;
+  });
+  const show = (list, fresh) => {
+    // keep what's on screen while those products still exist (no swapping as the page loads)
+    const ids = new Set((list || []).filter((p) => p.thumbs && p.thumbs.length).map((p) => p.id));
+    if (fresh && chosen.length && chosen.every((p) => ids.has(p.id))) {
+      chosen = chosen.map((p) => list.find((x) => x.id === p.id));   // latest name, price and photo
+      return render();
+    }
+    const next = pick(list || []);
+    if (next.length < snaps.length) return;   // not enough photos yet: keep the drawings
+    chosen = next;
+    render();
+  };
+  try { const c = JSON.parse(localStorage.getItem(KEY) || "null"); if (c && c.d && Array.isArray(c.d.products)) show(c.d.products, false); } catch (e) { /* no storage */ }
+  if (!(CONFIG.forms && CONFIG.forms.endpoint)) return;
+  fetch(CONFIG.forms.endpoint, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify({ form: "products" }) })
+    .then((r) => r.json())
+    .then((d) => {
+      if (!d || !d.ok || !Array.isArray(d.products)) return;
+      try { localStorage.setItem(KEY, JSON.stringify({ t: Date.now(), d })); } catch (e) { /* no storage */ }
+      show(d.products, true);
+    })
+    .catch(() => {});
+}
+
 function initAdda() {
   const btns = $$(".fix__btn");
   const out = $("#fixOut");
@@ -2456,6 +2511,7 @@ document.addEventListener("DOMContentLoaded", () => {
   initExamples();
   initCompare();
   initAdda();
+  initHeroProducts();
   initMakers();
   initGuide();
   initGuideFun();
