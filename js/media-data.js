@@ -1,24 +1,7 @@
 /* =========================================================
-   Gallery & vlogs: add your reels, BTS clips, photos and vlogs here.
-   Newest first. The Gallery page (media.html) builds itself from this list.
-
-   Each item:
-     type:     "reel" | "bts" | "print" | "vlog"
-     title:    Hinglish title        titleEn: English title
-     date:     "YYYY-MM-DD"
-     duration: "0:28" (videos only)
-     ONE of these for what plays when someone taps it:
-       instagram: "https://www.instagram.com/reel/XXXXXXXX/"   (a reel or post link)
-       youtube:   "dQw4w9WgXcQ"                                 (the video id from the YouTube link)
-       video:     "assets/media/clip.mp4"                       (a file in this repo, keep it under ~10 MB)
-       image:     "assets/media/photo.jpg"                      (a photo in this repo)
-     poster:   "assets/media/cover.jpg"   optional cover image (otherwise a coloured card with the emoji)
-     emoji:    "🖨️"                        shown on the coloured card when there's no poster
-     caption / captionEn: one or two lines shown in the viewer
-     soon:     true    for something that isn't published yet (shows "Coming soon")
-
-   Items marked  sample: true  are placeholders for the test site. Replace them with real posts
-   (or delete them) before this goes live.
+   SAMPLE gallery content, for test sites only (open media.html?sample=1 on a test site).
+   The live Gallery shows only posts published from the MakeMeProto Ops app (More → Post media),
+   so add, hide, edit or delete real posts there, not here.
    ========================================================= */
 window.MEDIA = [
   {
