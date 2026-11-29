@@ -2517,3 +2517,23 @@ body[data-page="product"] .price-float, body[data-page="shop"] .price-float { di
   .pdp__buy .field-row { grid-template-columns: 1fr; gap: 0; }
   .pdp__specs { grid-template-columns: 1fr 1fr; }
 }
+
+/* Shop on phones: products show in the first view. The intro text and the sticky note are for bigger
+   screens; search, sort and filters share one row (sort and filters as compact buttons). */
+@media (max-width: 640px) {
+  .section.shop { padding-top: 20px; }
+  .shop__head { margin-bottom: 14px; gap: 0; }
+  .shop__eyebrow { margin-bottom: 6px; }
+  .shop__intro h2.shop__title { font-size: 1.6rem; line-height: 1.12; margin-bottom: 0; }
+  .shop__title br { display: none; }
+  .shop__annot, .shop__intro .section__sub, .shop__sticky { display: none; }
+  .shopbar { grid-template-columns: 1fr var(--ctl) auto; gap: 8px; margin-bottom: 10px; }
+  .shopbar__search { grid-column: auto; padding: 0 14px; }
+  .shopbar__sort { width: var(--ctl); padding: 0; justify-content: center; }
+  .shopbar__sort::after { display: none; }
+  .shopbar__sort select { position: absolute; inset: 0; width: 100%; opacity: 0; }   /* still opens the phone's own picker */
+  .shopbar__filters { padding: 0 12px; gap: 6px; }
+  .shopbar__filters span { display: none; }
+  .shop__cats { margin-bottom: 10px; }
+  .shop__status { margin-bottom: 8px; }
+}
