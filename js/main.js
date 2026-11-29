@@ -1387,7 +1387,9 @@ function initGallery() {
       .then((r) => r.json())
       .then((res) => {
         const items = (res && res.ok && Array.isArray(res.items) ? res.items : []).filter((m) => m && m.title && MEDIA_TYPES[m.type]);
-        list = sortMedia(items);
+        // an older backend doesn't know about the logo reel yet: show the built-in one until it's deployed
+        const builtIn = res && res.managed ? [] : (window.MEDIA || []).filter((m) => m.builtIn && !items.some((x) => x.id === m.id));
+        list = sortMedia(items.concat(builtIn));
         loading = false;
         render();
         if (!opened) openFromHash();

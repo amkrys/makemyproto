@@ -1564,7 +1564,8 @@ function gallery_() {
   if (sh) seedLogoReel_(ss);
   const items = !sh ? [] : rows_(ss, ADMIN_TAB_TITLES.media, ADMIN_TABS.media.length, 300).map(mediaOut_).filter((m) => m.website && m.fileId).sort(byPinned).slice(0, 120)
     .map((m) => galleryItem(m));
-  const out = { ok: true, items: items };
+  // managed: every post (the logo reel included) is in the app now, so the website shows only these
+  const out = { ok: true, items: items, managed: true };
   try { cache.put("gallery", JSON.stringify(out), 300); } catch (e) { /* too big to cache */ }
   return out;
 }
