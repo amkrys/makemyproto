@@ -9,26 +9,51 @@
 const CONFIG = {
   whatsapp: "918487072210",          // country code + number, digits only
   phoneText: "+91 84870 72210",      // how the number is shown on the page
+  phone2: "916376364161",            // second number, shown after the main one in the Contact section only (WhatsApp always uses the number above)
+  phone2Text: "+91 63763 64161",
   email: "contact@makemeproto.com",
-  city: "Gurugram",
-  cityFull: "Gurugram, Haryana",
+  city: "Ahmedabad",
+  cityFull: "Ahmedabad, Gujarat",
   instagram: "makemeproto",          // handle without @
-  community: "https://chat.whatsapp.com/D55pQNBsJBY4H8kOEmGliL",                     // WhatsApp community / group invite link (leave "" to use a WhatsApp message instead)
+  community: "https://chat.whatsapp.com/B8mMWGawUccGTI1NfGah29",                     // the 3D Adda WhatsApp community invite link (leave "" to use a WhatsApp message instead)
   maxFileMb: 500,                    // biggest STL the quote calculator will read
+
+  // Visitor stats: Cloudflare Web Analytics (free, no cookies). Paste the token from
+  // Cloudflare → Analytics & Logs → Web Analytics → makemeproto.com → "Manage site" (the token in the JS snippet).
+  // Only counts visits on the live site, never the test sites or a local copy.
+  analytics: {
+    cloudflareToken: "be87442c7b0c4a959c4370581505190e",
+    liveHosts: ["makemeproto.com", "www.makemeproto.com"],
+  },
+
+  // Website forms → Google Sheet + Drive (see backend/forms/README.md).
+  // Leave endpoint "" and every form simply opens WhatsApp, like before.
+  forms: {
+    endpoint: "https://script.google.com/macros/s/AKfycbxlvs76-R42puts5UtR2sOP5H7wI-cMJxzRCkHumyaAL-epoGe7Ba2tOd52gxQWj6gO/exec",
+    maxMb: { stl: 25, photo: 8, resume: 5 },   // bigger STLs are sent without the file (we ask for it on WhatsApp)
+  },
 
   // Colours: "filament" (orange), "neem" (green), "neela" (blue), "gulabi" (pink), "jamun" (purple)
   theme: "filament",
   showThemeSwitcher: false,          // true shows the 🎨 colour button
 
-  // Prices in ₹ per gram, and material density in g/cm³
-  materials: {
-    PLA:  { rate: 5, density: 1.24 },
-    PETG: { rate: 6, density: 1.27 },
-    ABS:  { rate: 6, density: 1.04 },
-    TPU:  { rate: 8, density: 1.21 },
+  // Prices are managed from the MakeMeProto Ops app and loaded live (see loadPricing).
+  // These are only the fallback if that can't be reached: ₹ per gram, density in g/cm³.
+  pricing: {
+    materials: [
+      { name: "PLA", rate: 5, density: 1.24 },
+      { name: "PETG", rate: 6, density: 1.27 },
+      { name: "ABS", rate: 6, density: 1.04 },
+      { name: "TPU", rate: 8, density: 1.21 },
+    ],
+    wasteSmallPct: 30,     // filament used by supports, purge and brim on small items
+    wasteLargePct: 25,
+    smallUpToG: 100,
+    minPrice: 300,         // ₹ minimum per order
+    gramsPerHour: 15,      // rough printer speed, used for the time estimate
+    designPerHour: 300,
+    roundTo: 10,
   },
-  minOrder: 300,           // ₹ minimum per order
-  gramsPerHour: 15,        // rough printer speed, used for the time estimate
   maxSizeMm: 250,          // biggest single print (warns if the model is larger)
 };
 
@@ -36,6 +61,84 @@ const CONFIG = {
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const inr = (n) => "₹" + Math.round(n).toLocaleString("en-IN");
+
+/* ---------- Prices: one formula, shared with the MakeMeProto Ops app (backend quotePrice) ---------- */
+const mat = (name) => CONFIG.pricing.materials.find((m) => m.name === name) || CONFIG.pricing.materials[0];
+// grams = actual filament for one piece. We charge for the filament wasted while printing too.
+function quotePrice(name, grams, qty) {
+  const p = CONFIG.pricing, m = mat(name), g = Math.max(0, +grams || 0), q = Math.max(1, Math.round(+qty || 1));
+  const wastePct = g <= p.smallUpToG ? p.wasteSmallPct : p.wasteLargePct;
+  const billed = g * (1 + wastePct / 100), print = billed * m.rate * q;
+  return { billed, print, min: print > 0 && print < p.minPrice, total: Math.max(p.minPrice, print), hours: billed * q / Math.max(1, p.gramsPerHour) };
+}
+const priceText = (r) => r.min ? inr(CONFIG.pricing.minPrice) : `${inr(Math.max(CONFIG.pricing.minPrice, r.total * 0.9))} – ${inr(r.total * 1.15)}`;
+
+// Loads the live price list (materials, rates, waste, minimum) that the app manages.
+// Starts as soon as this file runs. Visitors who have been here before see their last prices at once;
+// first-time visitors see a soft shimmer on prices (html.price-loading) until the live list arrives, never old numbers.
+const PRICING_KEY = "mmp-pricing";
+let pricingReady = false;
+const pricingRequest = (CONFIG.forms.endpoint && typeof fetch === "function")
+  ? fetch(CONFIG.forms.endpoint, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify({ form: "pricing" }) })
+    .then((r) => r.json()).catch(() => null)
+  : Promise.resolve(null);
+function loadPricing() {
+  const root = document.documentElement;
+  const apply = (d, fresh) => {
+    if (!d || !Array.isArray(d.materials) || !d.materials.length) return false;
+    const before = JSON.stringify(CONFIG.pricing);
+    Object.assign(CONFIG.pricing, d);
+    if (JSON.stringify(CONFIG.pricing) === before) return true;
+    if (fresh && pricingReady) root.classList.add("price-updated");   // prices changed while on the page: fade, don't jump
+    document.dispatchEvent(new CustomEvent("mmp:pricing"));
+    if (fresh && pricingReady) setTimeout(() => root.classList.remove("price-updated"), 700);
+    return true;
+  };
+  const done = () => { pricingReady = true; root.classList.remove("price-loading"); };
+  let cached = null;
+  try { cached = JSON.parse(localStorage.getItem(PRICING_KEY) || "null"); } catch (e) { /* no storage */ }
+  if (cached && apply(cached.d, false)) done();
+  setTimeout(done, 4000);   // slow network: show the built-in prices rather than shimmer forever
+  pricingRequest.then((d) => {
+    if (!d || !d.ok) return done();
+    apply(d, true);
+    done();
+    try { localStorage.setItem(PRICING_KEY, JSON.stringify({ t: Date.now(), d: d })); } catch (e) { /* no storage */ }
+  });
+}
+
+// Fills every price-dependent bit of the page: material dropdown, material cards, "₹5 / g" labels
+function renderPricing() {
+  const P = CONFIG.pricing, esc = (t) => String(t || "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const sel = $("#material");
+  if (sel) {
+    const keep = sel.value, labels = {};
+    [...sel.options].forEach((o) => { labels[o.value] = o.textContent; });
+    sel.innerHTML = P.materials.map((m) => `<option value="${esc(m.name)}">${esc(labels[m.name] || (m.about ? `${m.name}: ${m.about.split(".")[0].toLowerCase()}` : m.name))}</option>`).join("");
+    sel.value = P.materials.some((m) => m.name === keep) ? keep : P.materials[0].name;
+  }
+  const grid = $("#materials .mats");
+  if (grid && P.materials.some((m) => m.about)) {
+    const annot = grid.querySelector(".annot--mat"), aside = grid.querySelector(".mat__aside");
+    grid.innerHTML = P.materials.map((m) => `<article class="mat">
+        <div class="mat__swatch" style="--c:${esc(m.hex || "#8E8E8E")}"></div>
+        <h3>${esc(m.name)}</h3>
+        <p>${esc(m.about)}</p>
+        <ul class="mono">
+          <li><span>Strength</span><i style="--v:${+m.strength || 3}"></i></li>
+          <li><span>Heat</span><i style="--v:${+m.heat || 1}"></i></li>
+          <li><span>Flexibility</span><i style="--v:${+m.flex || 1}"></i></li>
+        </ul>
+        <p class="mat__price mono">₹${m.rate} / g</p>
+      </article>`).join("");
+    const cards = grid.querySelectorAll(".mat");
+    if (annot && cards[0]) cards[0].prepend(annot);
+    const bendy = P.materials.findIndex((m) => (+m.flex || 0) >= 5);
+    if (aside && bendy >= 0) cards[bendy].querySelector("p").after(aside);
+  }
+  $$("[data-rate]").forEach((el) => { const m = P.materials.find((x) => x.name === el.dataset.rate); if (m) el.textContent = `₹${m.rate}`; });
+  $$("[data-min-price]").forEach((el) => { el.textContent = inr(P.minPrice); });
+}
 /* Every WhatsApp message is laid out the same way, so they're easy to read and sort:
      *📌 MakeMeProto · Topic*
      ━━━━━━━━━━━━
@@ -88,6 +191,11 @@ function applyConfig() {
   $$("[data-city]").forEach((el) => (el.textContent = CONFIG.city));
   $$("[data-city-full]").forEach((el) => (el.textContent = CONFIG.cityFull));
   $$("[data-phone-text]").forEach((el) => (el.textContent = CONFIG.phoneText));
+  $$("[data-phone2]").forEach((el) => {
+    if (!/^\d{10,15}$/.test(CONFIG.phone2 || "")) { (el.closest("[data-phone2-wrap]") || el).remove(); return; }
+    el.textContent = CONFIG.phone2Text;
+    el.href = "tel:+" + CONFIG.phone2;
+  });
   $$("[data-email]").forEach((el) => {
     el.textContent = CONFIG.email;
     el.href = "mailto:" + CONFIG.email;
@@ -118,6 +226,12 @@ function initNav() {
     const open = links.classList.toggle("is-open");
     toggle.setAttribute("aria-expanded", String(open));
   });
+  // mark the page you're on
+  const here = (location.pathname.split("/").pop() || "index.html").toLowerCase();
+  $$("a", links).forEach((a) => {
+    const file = (a.getAttribute("href") || "").split("#")[0].toLowerCase();
+    if (file && file === here) a.setAttribute("aria-current", "page");
+  });
   $$("a", links).forEach((a) =>
     a.addEventListener("click", () => {
       links.classList.remove("is-open");
@@ -143,7 +257,7 @@ function initPrinter() {
   const layerNo = $("#layerNo");
   const status = $("#printStatus");
   const temp = $("#nozzleTemp");
-  const hero = $(".hero");
+  const hero = $("#play") || $(".hero");
   const visual = $(".hero__visual");
   const playBtn = $("#printPlay");
   const nameInput = $("#printName");
@@ -319,10 +433,18 @@ function initPrinter() {
   function showIdeas() {
     if (!ideas || modelKey !== "name" || !modelText) return;
     $("#nameIdeasName").textContent = modelText;
+    // laptops: the card replaces the generic "get it made" chips next to the printer, so it's on screen
+    // phones: it sits under the printer and scrolls into view
+    ideasHome ??= ideas.parentElement;
+    const side = $(".play__side"), makeit = $(".makeit"), wide = matchMedia("(min-width: 861px)").matches;
+    if (side && wide) { side.appendChild(ideas); if (makeit) makeit.hidden = true; }
+    else if (ideasHome && ideas.parentElement !== ideasHome) { ideasHome.appendChild(ideas); if (makeit) makeit.hidden = false; }
     ideas.hidden = false;
     ideas.classList.remove("pop"); void ideas.offsetWidth; ideas.classList.add("pop");
+    if (!(side && wide)) setTimeout(() => ideas.scrollIntoView({ behavior: "smooth", block: "nearest" }), 250);
   }
-  $("#nameIdeasX")?.addEventListener("click", () => { ideas.hidden = true; });
+  let ideasHome = null;   // where the card lives under the printer (set on first use)
+  $("#nameIdeasX")?.addEventListener("click", () => { ideas.hidden = true; const m = $(".makeit"); if (m) m.hidden = false; });
   $$("[data-idea]").forEach((b) => b.addEventListener("click", () => {
     const msg = waFormat("Name gift idea 🎁", [["Name to print", modelText], ["Product", b.dataset.idea]], "What would it cost?");
     window.open(waLink(msg), "_blank", "noopener");
@@ -605,16 +727,222 @@ function parseSTL(buffer) {
 }
 
 /* ---------- Instant quote ---------- */
+/* ---------- Visitor stats (Cloudflare Web Analytics, live site only) ---------- */
+function initAnalytics() {
+  const a = CONFIG.analytics || {};
+  if (!a.cloudflareToken || !(a.liveHosts || []).includes(location.hostname)) return;
+  const s = document.createElement("script");
+  s.defer = true;
+  s.src = "https://static.cloudflareinsights.com/beacon.min.js";
+  s.setAttribute("data-cf-beacon", JSON.stringify({ token: a.cloudflareToken }));
+  document.head.appendChild(s);
+}
+
+/* =========================================================
+   Website forms: saved to our Google Sheet (+ files to Drive)
+   in the background, with a little notification card.
+   ========================================================= */
+const PAGE_START = Date.now();
+const formsOn = () => !!CONFIG.forms?.endpoint;
+
+/* ---------- Notification cards (bottom-left) ---------- */
+function toast({ icon = "", title = "", text = "", kind = "info", progress = false, actions = [], timeout = 0 } = {}) {
+  let box = $(".toasts");
+  if (!box) { box = document.createElement("div"); box.className = "toasts"; document.body.appendChild(box); }
+  const el = document.createElement("div");
+  el.className = "toast";
+  el.innerHTML = `<span class="toast__icon" aria-hidden="true"></span><div class="toast__body"><b class="toast__title"></b><p class="toast__text"></p>
+    <div class="toast__bar" hidden><i></i></div><div class="toast__actions"></div></div><button type="button" class="toast__x" aria-label="Close">×</button>`;
+  let timer;
+  const api = {
+    el,
+    update(o) {
+      if (o.kind) { el.className = "toast toast--" + o.kind + (el.classList.contains("show") ? " show" : ""); el.setAttribute("role", o.kind === "error" ? "alert" : "status"); }
+      if (o.icon != null) $(".toast__icon", el).textContent = o.icon;
+      if (o.title != null) $(".toast__title", el).textContent = o.title;
+      if (o.text != null) $(".toast__text", el).textContent = o.text;
+      if (o.progress != null) {
+        const bar = $(".toast__bar", el);
+        bar.hidden = o.progress === false;
+        if (typeof o.progress === "number") $("i", bar).style.width = Math.round(o.progress * 100) + "%";
+      }
+      if (o.actions) {
+        const row = $(".toast__actions", el); row.innerHTML = "";
+        o.actions.forEach((a) => {
+          const b = document.createElement(a.href ? "a" : "button");
+          b.className = "toast__btn" + (a.primary ? " toast__btn--main" : "");
+          b.textContent = a.label;
+          if (a.href) { b.href = a.href; if (a.newTab !== false) { b.target = "_blank"; b.rel = "noopener"; } } else b.type = "button";
+          b.addEventListener("click", () => { a.onClick?.(); if (a.close !== false) api.close(); });
+          row.appendChild(b);
+        });
+      }
+      clearTimeout(timer);
+      if (o.timeout) timer = setTimeout(() => api.close(), o.timeout);
+      return api;
+    },
+    close() { clearTimeout(timer); el.classList.remove("show"); setTimeout(() => el.remove(), 350); },
+  };
+  $(".toast__x", el).addEventListener("click", () => api.close());
+  box.appendChild(el);
+  api.update({ icon, title, text, kind, progress, actions, timeout });
+  requestAnimationFrame(() => el.classList.add("show"));
+  return api;
+}
+
+/* ---------- Is the file what it claims to be? (checked again on the server) ---------- */
+const FILE_RULES = {
+  stl: ["stl"],
+  photo: ["jpg", "jpeg", "png", "webp", "heic"],
+  resume: ["pdf", "doc", "docx", "jpg", "jpeg", "png"],
+};
+async function looksGenuine(file, ext) {
+  const head = new Uint8Array(await file.slice(0, 2048).arrayBuffer());
+  const asc = (a, n) => String.fromCharCode(...head.slice(a, a + n));
+  switch (ext) {
+    case "stl": {
+      if (/^\s*solid/i.test(asc(0, 80)) && /facet|endsolid/i.test(asc(0, 2048))) return true;
+      if (file.size < 134) return false;
+      const tris = new DataView(head.buffer).getUint32(80, true);
+      return tris > 0 && 84 + tris * 50 === file.size;
+    }
+    case "jpg": case "jpeg": return head[0] === 0xFF && head[1] === 0xD8 && head[2] === 0xFF;
+    case "png": return head[0] === 0x89 && asc(1, 3) === "PNG";
+    case "webp": return asc(0, 4) === "RIFF" && asc(8, 4) === "WEBP";
+    case "heic": return asc(4, 4) === "ftyp";
+    case "pdf": return asc(0, 5) === "%PDF-";
+    case "docx": return head[0] === 0x50 && head[1] === 0x4B && head[2] === 0x03 && head[3] === 0x04;
+    case "doc": return head[0] === 0xD0 && head[1] === 0xCF && head[2] === 0x11 && head[3] === 0xE0;
+  }
+  return false;
+}
+// returns an error message, or "" when the file is fine
+async function checkFile(file, kind) {
+  if (!file) return "";
+  const ext = file.name.toLowerCase().split(".").pop();
+  if (!FILE_RULES[kind].includes(ext)) return T(`.${ext} file nahi chalegi. Ye bhejo: ${FILE_RULES[kind].join(", ")}`, `.${ext} files aren't accepted. Use: ${FILE_RULES[kind].join(", ")}`);
+  if (kind !== "stl" && file.size > CONFIG.forms.maxMb[kind] * 1048576) return T(`File ${CONFIG.forms.maxMb[kind]} MB se badi hai.`, `File is bigger than ${CONFIG.forms.maxMb[kind]} MB.`);
+  if (!(await looksGenuine(file, ext))) return T("Ye file khul nahi rahi ya asli nahi lag rahi. Doosri try karo.", "This file looks damaged or isn't really that type. Try another one.");
+  return "";
+}
+
+// Big phone photos are shrunk before sending (faster upload, less Drive space)
+async function shrinkPhoto(file) {
+  if (!/\.(jpe?g|png|webp)$/i.test(file.name) || file.size < 1.2 * 1048576 || !window.createImageBitmap) return file;
+  try {
+    const img = await createImageBitmap(file), k = Math.min(1, 2000 / Math.max(img.width, img.height));
+    const c = document.createElement("canvas"); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+    c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+    const blob = await new Promise((r) => c.toBlob(r, "image/jpeg", 0.85));
+    return blob && blob.size < file.size ? new File([blob], file.name.replace(/\.\w+$/, ".jpg"), { type: "image/jpeg" }) : file;
+  } catch (e) { return file; }
+}
+
+const toBase64 = (file) => new Promise((res, rej) => {
+  const r = new FileReader();
+  r.onload = () => res(String(r.result).split(",")[1] || "");
+  r.onerror = () => rej(r.error);
+  r.readAsDataURL(file);
+});
+
+/* ---------- Sending, in the background ---------- */
+let sending = 0;
+addEventListener("beforeunload", (e) => { if (sending) { e.preventDefault(); e.returnValue = ""; } });
+
+const OUTBOX = "mmp-outbox";
+const outbox = {
+  read() { try { return JSON.parse(localStorage.getItem(OUTBOX) || "[]"); } catch (e) { return []; } },
+  write(list) { try { list.length ? localStorage.setItem(OUTBOX, JSON.stringify(list.slice(-5))) : localStorage.removeItem(OUTBOX); } catch (e) {} },
+};
+
+async function postEntry(payload) {
+  const ctrl = new AbortController(), t = setTimeout(() => ctrl.abort(), 120000);
+  try {
+    // text/plain keeps it a "simple" request, so Google Apps Script answers without a CORS preflight
+    const r = await fetch(CONFIG.forms.endpoint, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify(payload), signal: ctrl.signal });
+    return await r.json();
+  } finally { clearTimeout(t); }
+}
+
+/**
+ * Save a form entry. Shows a card that tracks the upload, so people can keep browsing.
+ *   form:   "quote" | "contact" | "careers"
+ *   fields: plain values for the sheet
+ *   files:  [File]
+ *   wa:     WhatsApp message used as a fallback (and offered after sending)
+ *   done:   wording for the success card
+ */
+async function sendEntry({ form, fields, files = [], wa, label, done, website = "", chat = true, doneTitle = null, track = false }) {
+  if (!formsOn()) { window.open(waLink(wa), "_blank", "noopener"); return { whatsapp: true }; }
+  const bytes = files.reduce((n, f) => n + f.size, 0);
+  const size = bytes < 1048576 ? Math.max(1, Math.round(bytes / 1024)) + " KB" : (bytes / 1048576).toFixed(1) + " MB";
+  const card = toast({ icon: "📤", title: label, text: files.length ? T(`File bhej rahe hain (${size})… aap browse karte raho.`, `Uploading ${size}… feel free to keep browsing.`) : T("Bhej rahe hain…", "Sending…"), progress: 0.04 });
+  // the upload can't report real progress here, so we ease towards 95% based on size (~0.4 MB/s on mobile data)
+  const expect = Math.max(1500, bytes / 420), t0 = Date.now();
+  const tick = setInterval(() => card.update({ progress: 0.95 * (1 - Math.exp(-(Date.now() - t0) / expect * 2.2)) }), 200);
+  sending++;
+  const payload = { form, fields, website, elapsed: Date.now() - PAGE_START, source: location.hostname || "local file", base: location.href.split(/[?#]/)[0].replace(/[^/]*$/, ""), lang: LANG, files: [] };
+  try {
+    for (const f of files) payload.files.push({ name: f.name, data: await toBase64(f) });
+    const res = await postEntry(payload);
+    clearInterval(tick);
+    if (res && res.ok) {
+      const ref = res.ref || "";
+      card.update({ kind: "ok", icon: "✅", title: doneTitle ? doneTitle(ref, res) : T("Pahunch gaya! 🎉", "Got it! 🎉") + (ref ? ` · ${ref}` : ""), text: done(ref, res), progress: false, timeout: 14000,
+        actions: [...(track && ref ? [{ label: T("Order track karo", "Track this order"), href: "track.html?ref=" + encodeURIComponent(ref), newTab: false }] : []), ...(chat ? [{ label: T("WhatsApp pe bhi bolo", "Also message us on WhatsApp"), href: waLink(wa + (ref ? `\n\nRef: ${ref}` : "")) }] : []), { label: T("Theek hai", "Done"), primary: true }] });
+      window.mmpGuide?.cheer?.();
+      return { ok: true, ref, res };
+    }
+    card.update({ kind: "error", icon: "⚠️", title: T("Nahi gaya", "Not sent"), text: (res && res.message) || T("Kuch gadbad hui.", "Something went wrong."), progress: false,
+      actions: [{ label: T("WhatsApp pe bhejo", "Send on WhatsApp"), href: waLink(wa), primary: true }] });
+    return { ok: false, res };
+  } catch (err) {
+    clearInterval(tick);
+    if (!files.length) outbox.write([...outbox.read(), payload]);   // text-only: we'll retry by ourselves next time
+    card.update({ kind: "error", icon: "📶", title: T("Network gaya", "Connection dropped"), progress: false,
+      text: files.length ? T("Upload poora nahi hua. Dobara try karo ya WhatsApp pe file bhejo.", "The upload didn't finish. Try again or send the file on WhatsApp.")
+        : T("Hum agli baar khud bhej denge. Ya abhi WhatsApp pe bhejo.", "We'll send it automatically next time you visit. Or send it on WhatsApp now."),
+      actions: [{ label: T("Phir se try", "Try again"), onClick: () => sendEntry({ form, fields, files, wa, label, done, website, chat, doneTitle }) }, { label: "WhatsApp", href: waLink(wa), primary: true }] });
+    return { ok: false, err };
+  } finally { sending--; }
+}
+
+// Anything that failed earlier without files is quietly sent again
+async function flushOutbox() {
+  if (!formsOn()) return;
+  const list = outbox.read();
+  if (!list.length) return;
+  const left = [];
+  for (const p of list) { try { const r = await postEntry(p); if (!r || !r.ok) left.push(p); } catch (e) { left.push(p); } }
+  outbox.write(left);
+  if (left.length < list.length) toast({ kind: "ok", icon: "✅", title: T("Purana message bhej diya", "Earlier message sent"), text: T("Jo pichhli baar nahi gaya tha, ab pahunch gaya.", "The message that didn't go through last time has now reached us."), timeout: 8000 });
+}
+
+// Shared bits for every form: a hidden field bots fill in, and phone checking
+const honeypot = (form) => $('input[name="website"]', form)?.value || "";
+const phoneOk = (v) => { const d = String(v).replace(/\D/g, ""); return /^(91)?[6-9]\d{9}$/.test(d) || (/^\d{11,15}$/.test(d) && !/^91/.test(d)); };
+function setHint(el, text, bad) { if (!el) return; el.textContent = text; el.classList.toggle("is-bad", !!bad); }
+function busy(btn, on, text) {
+  if (!btn) return;
+  if (on) { btn.dataset.label = btn.textContent; btn.textContent = text; btn.disabled = true; }
+  else { btn.textContent = btn.dataset.label || btn.textContent; btn.disabled = false; }
+}
+
+
 function initQuote() {
   const drop = $("#drop"), file = $("#stlFile"), info = $("#fileInfo");
+  if (!drop || !file) return;
   const grams = $("#manualGrams"), material = $("#material"), qty = $("#qty");
   const infill = $("#infill"), infillVal = $("#infillVal");
   const out = {
     price: $("#price"), note: $("#priceNote"), weight: $("#statWeight"),
     time: $("#statTime"), size: $("#statSize"), vol: $("#statVol"), wa: $("#quoteWa"),
   };
+  out.wa.target = "_blank"; out.wa.rel = "noopener";
   let model = null; // parsed STL
   let fileName = "";
+  let stlFile = null;   // the real file, uploaded only when they press Send
+  let quoteMsg = "", quoteFields = {};
   const cheer = $("#cheer");
   const quoteSec = $("#quote");
   let scrollAfter = false;   // jump to the quote after a file is picked from elsewhere on the page
@@ -628,14 +956,14 @@ function initQuote() {
   function calc() {
     infillVal.textContent = infill.value + "%";
     $("#colorVal").textContent = color();
-    const mat = CONFIG.materials[material.value];
+    const m = mat(material.value);
     const q = Math.max(1, parseInt(qty.value, 10) || 1);
     let weight = 0;
 
     if (model) {
       // Walls and top/bottom are solid; the inside follows infill %.
       const fill = 0.25 + 0.75 * (infill.value / 100);
-      weight = model.volumeCm3 * mat.density * fill;
+      weight = model.volumeCm3 * (m.density || 1.24) * fill;
       out.size.textContent = model.size.map((d) => d.toFixed(0)).join(" × ") + " mm";
       out.vol.textContent = model.volumeCm3.toFixed(1) + " cm³";
     } else {
@@ -648,19 +976,21 @@ function initQuote() {
       out.price.textContent = "₹ —";
       out.note.textContent = "Upload a file or enter a weight to see your estimate.";
       out.weight.textContent = out.time.textContent = "—";
-      out.wa.classList.add("is-disabled");
+      out.wa.href = waLink("Quote request 🧾|Hi! I'd like a 3D print. I'll share the details here.");
+      quoteMsg = waFormat("Quote request 🧾", [["Material", material.value], ["Colour", color()], ["Quantity", q]]);
+      quoteFields = { material: material.value, infill: infill.value + "%", colour: color(), quantity: q, weight: "", size: "", estimate: "", file: fileName };
       cheer?.classList.remove("show");
       return;
     }
 
-    const each = weight * mat.rate;
-    const total = Math.max(CONFIG.minOrder, each * q);
-    const low = Math.max(CONFIG.minOrder, total * 0.9), high = Math.max(CONFIG.minOrder, total * 1.15);
-    const hours = (weight * q) / CONFIG.gramsPerHour;
+    const r = quotePrice(material.value, weight, q);
+    const actual = weight;   // what the model itself needs: saved with the order, so the app can plan the print
+    weight = r.billed;       // what we show and charge for: includes filament used by supports, purge and brim
+    const hours = r.hours;
 
-    out.price.textContent = each * q <= CONFIG.minOrder ? inr(CONFIG.minOrder) : `${inr(low)} – ${inr(high)}`;
-    let note = `${q} × ${material.value}, ${infill.value}% infill`;
-    if (each * q < CONFIG.minOrder) note += ` · minimum order ${inr(CONFIG.minOrder)}`;
+    out.price.textContent = priceText(r);
+    let note = `${q} × ${material.value}, ${infill.value}% infill · incl. supports`;
+    if (r.min) note += ` · minimum order ${inr(CONFIG.pricing.minPrice)}`;
     if (model && Math.max(...model.size) > CONFIG.maxSizeMm)
       note += " · larger than our print area, we'll print it in parts";
     out.note.textContent = note;
@@ -669,7 +999,7 @@ function initQuote() {
 
     const msg = waFormat("Quote request 🧾", [
       ["File", fileName || null],
-      ["Approx weight", fileName ? null : `${weight.toFixed(0)} g`],
+      ["Approx weight", fileName ? null : `${actual.toFixed(0)} g`],
       ["Size", model ? out.size.textContent : null],
       ["Material", material.value],
       ["Infill", `${infill.value}%`],
@@ -677,6 +1007,9 @@ function initQuote() {
       ["Quantity", q],
       ["Website estimate", out.price.textContent],
     ], fileName ? "📎 I'll attach the STL file in this chat." : null);
+    quoteMsg = msg;
+    quoteFields = { material: material.value, infill: infill.value + "%", colour: color(), quantity: q, weight: `${actual.toFixed(0)} g${q > 1 ? " each" : ""}`,
+      size: model ? out.size.textContent : "", estimate: out.price.textContent, file: fileName };
     out.wa.href = waLink(msg);
     out.wa.target = "_blank";
     out.wa.rel = "noopener";
@@ -689,16 +1022,16 @@ function initQuote() {
     if (!/\.stl$/i.test(f.name)) { showFileMsg("Please choose an .stl file", true); return; }
     const mb = f.size / 1048576;
     if (mb > CONFIG.maxFileMb) { showFileMsg(`File is over ${CONFIG.maxFileMb} MB. Send it on WhatsApp instead.`, true); return; }
-    showFileMsg(mb > 50 ? `Reading ${f.name} (${Math.round(mb)} MB)… ${T("badi file hai, thoda time lagega ☕", "big file, this may take a moment ☕")}` : "Reading " + f.name + "…");
+    showFileMsg(mb > 50 ? `Reading ${f.name} (${Math.round(mb)} MB)… ${T("Badi file hai, thoda time lagega ☕", "Big file, this may take a moment ☕")}` : "Reading " + f.name + "…");
     await new Promise((r) => setTimeout(r, 40));   // let the message show before the heavy work
     try {
       model = parseSTL(await f.arrayBuffer());
-      fileName = f.name;
+      fileName = f.name; stlFile = f;
       grams.value = "";
       drop.classList.add("has-file");
       showFileMsg(`✓ ${f.name} · ${model.triangles.toLocaleString("en-IN")} triangles`);
     } catch (e) {
-      model = null; fileName = "";
+      model = null; fileName = ""; stlFile = null;
       drop.classList.remove("has-file");
       showFileMsg("Couldn't read this STL. Send it on WhatsApp and we'll check it.", true);
     }
@@ -739,59 +1072,484 @@ function initQuote() {
   // Sample model so people can try the calculator without a file
   $("#sampleBtn")?.addEventListener("click", () => {
     model = { volumeCm3: 160, size: [80, 64, 92], triangles: 2316 };
-    fileName = "sample-phone-stand.stl";
+    fileName = "sample-phone-stand.stl"; stlFile = null;
     grams.value = ""; file.value = "";
     drop.classList.add("has-file");
     showFileMsg("✓ sample-phone-stand.stl (sample) · 80 × 64 × 92 mm");
     calc();
   });
 
-  // Floating "Instant price" pill: visible after the hero, hidden near the quote
-  const pill = $("#priceFloat"), heroEl = $(".hero");
-  const togglePill = () => {
-    const q = quoteSec.getBoundingClientRect(), h = heroEl.getBoundingClientRect();
-    pill.classList.toggle("show", h.bottom < 0 && (q.top > innerHeight || q.bottom < 0));
-  };
-  addEventListener("scroll", togglePill, { passive: true }); togglePill();
-
   grams.addEventListener("input", () => {
     if (grams.value) { // typing a weight replaces the file
-      model = null; fileName = ""; file.value = "";
+      model = null; fileName = ""; stlFile = null; file.value = "";
       drop.classList.remove("has-file"); info.hidden = true;
     }
     calc();
   });
   [material, qty, infill].forEach((el) => el.addEventListener("input", calc));
+  document.addEventListener("mmp:pricing", () => { renderPricing(); calc(); });
   $$('input[name="color"]').forEach((el) => el.addEventListener("change", calc));
   $("#quoteForm").addEventListener("submit", (e) => e.preventDefault());
   calc();
+
+  /* ---- Send request: saved to our sheet, STL + photo uploaded in the background ---- */
+  const order = $("#orderForm");
+  if (!order) return;
+  const oName = $("#oName"), oPhone = $("#oPhone"), oPhoto = $("#oPhoto"), oPhotoName = $("#oPhotoName"), oHint = $("#orderHint"), oSend = $("#orderSend");
+  if (!formsOn()) { oSend.textContent = T("WhatsApp pe bhejo", "Send on WhatsApp"); }
+  oPhoto.addEventListener("change", async () => {
+    const f = oPhoto.files[0], err = await checkFile(f, "photo");
+    if (err) { oPhoto.value = ""; setHint(oPhotoName, err, true); oPhotoName.classList.remove("on"); return; }
+    setHint(oPhotoName, f ? `📎 ${f.name}` : "Broken part, idea or reference · up to 8 MB");
+    oPhotoName.classList.toggle("on", !!f);
+  });
+  order.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const name = oName.value.trim(), phone = oPhone.value.trim(), notes = $("#oNotes").value.trim(), photo = oPhoto.files[0];
+    if (name.length < 2) { setHint(oHint, T("Apna naam likho 🙂", "Please add your name 🙂"), true); oName.focus(); return; }
+    if (!phoneOk(phone)) { setHint(oHint, T("10 digit ka mobile number daalo.", "Please add a valid 10-digit mobile number."), true); oPhone.focus(); return; }
+    if (!fileName && !parseFloat(grams.value) && !photo && !notes) { setHint(oHint, T("Pehle file, weight ya photo daalo.", "Add a file, a weight or a photo first."), true); return; }
+    setHint(oHint, "");
+    const files = [];
+    let note = notes;
+    if (stlFile) {
+      const err = await checkFile(stlFile, "stl");
+      if (err) { setHint(oHint, err, true); return; }
+      if (stlFile.size <= CONFIG.forms.maxMb.stl * 1048576) files.push(stlFile);
+      else note = `[STL ${fileName} is ${Math.round(stlFile.size / 1048576)} MB, too big to upload; will share on WhatsApp/Drive]\n` + note;
+    }
+    if (photo) files.push(await shrinkPhoto(photo));
+    const big = stlFile && !files.includes(stlFile);
+    busy(oSend, true, T("Bhej rahe hain…", "Sending…"));
+    const res = await sendEntry({
+      form: "quote", website: honeypot(order), label: T("Quote request", "Quote request"),
+      fields: { name, phone, ...quoteFields, notes: note },
+      files,
+      wa: waFormat("Quote request 🧾", [["Name", name], ...quoteMsg.split("\n").slice(2).filter((l) => /^\*/.test(l)).map((l) => [null, l]), ["Notes", notes || null]]),
+      track: true,
+      done: () => big ? T("File badi hai, WhatsApp ya Drive link se bhej do. Baaki details mil gayi!", "Your file is too big to upload, so please send it on WhatsApp or as a Drive link. We've got the rest!")
+        : T("Hum file check karke WhatsApp pe final price bhejenge, aam taur pe kuch ghanton mein.", "We'll check your file and WhatsApp you the final price, usually within a few hours."),
+    });
+    busy(oSend, false);
+    if (res.ok) setHint(oHint, T("Bhej diya ✓ Kuch aur bhejna ho to dobara bhej sakte ho.", "Sent ✓ You can send another one any time."));
+  });
 }
 
-/* ---------- Contact form → WhatsApp ---------- */
+/* ---------- Floating "Instant price" pill: shows once the first screen is passed, hides near the calculator ---------- */
+function initPriceFloat() {
+  const pill = $("#priceFloat");
+  if (!pill) return;
+  const top = $("#play") || $(".hero") || $("main > section"), quoteSec = $("#quote");
+  const toggle = () => {
+    const past = top ? top.getBoundingClientRect().bottom < 0 : scrollY > 400;
+    let nearQuote = false;
+    if (quoteSec) { const q = quoteSec.getBoundingClientRect(); nearQuote = q.top < innerHeight && q.bottom > 0; }
+    const foot = $(".footer"), atFooter = foot ? foot.getBoundingClientRect().top < innerHeight - 40 : false;   // don't cover the footer
+    pill.classList.toggle("show", past && !nearQuote && !atFooter);
+  };
+  addEventListener("scroll", toggle, { passive: true }); toggle();
+}
+
+/* ---------- Contact form: saved to our sheet (or WhatsApp if forms aren't set up) ---------- */
 function initContact() {
   const form = $("#contactForm");
   const hint = $("#contactHint");
-  form.addEventListener("submit", (e) => {
+  if (!form) return;
+  const btn = $('button[type="submit"]', form);
+  if (formsOn()) { btn.textContent = T("Message bhejo 📤", "Send message 📤"); setHint(hint, T("Hum WhatsApp pe jawab denge, aam taur pe kuch ghanton mein.", "We'll reply on WhatsApp, usually within a few hours.")); }
+  form.addEventListener("submit", async (e) => {
     e.preventDefault();
     const name = $("#cName").value.trim();
     const phone = $("#cPhone").value.trim();
-    if (!name || !phone) {
-      hint.textContent = "Please add your name and phone number.";
-      hint.style.color = "#c73f0c";
-      return;
-    }
-    const msg = waFormat("New enquiry 👋", [
-      ["Name", name],
-      ["Phone", phone],
-      ["Service", $("#cService").value],
-      ["Details", $("#cMsg").value.trim() || null],
-    ]);
-    window.open(waLink(msg), "_blank", "noopener");
-    hint.style.color = "";
-    hint.textContent = hasRealNumber()
-      ? "WhatsApp opened. Just press send."
-      : "WhatsApp number not set yet.";
+    if (name.length < 2) { setHint(hint, T("Apna naam likho 🙂", "Please add your name 🙂"), true); $("#cName").focus(); return; }
+    if (!phoneOk(phone)) { setHint(hint, T("10 digit ka mobile number daalo.", "Please add a valid 10-digit mobile number."), true); $("#cPhone").focus(); return; }
+    const fields = { name, phone, service: $("#cService").value, message: $("#cMsg").value.trim() };
+    const wa = waFormat("New enquiry 👋", [["Name", name], ["Phone", phone], ["Service", fields.service], ["Details", fields.message || null]]);
+    busy(btn, true, T("Bhej rahe hain…", "Sending…"));
+    const res = await sendEntry({ form: "contact", fields, wa, website: honeypot(form), label: T("Message", "Message"),
+      done: () => T("Hum WhatsApp pe jaldi reply karenge 🙌", "We'll reply on WhatsApp soon 🙌") });
+    busy(btn, false);
+    if (res.whatsapp) setHint(hint, hasRealNumber() ? "WhatsApp opened. Just press send." : "WhatsApp number not set yet.");
+    else if (res.ok) { setHint(hint, T("Bhej diya ✓", "Sent ✓")); $("#cMsg").value = ""; }
   });
+}
+
+/* ---------- Careers: "Apply" picks the role; the application (and resume) is saved to our sheet and Drive ---------- */
+function initCareers() {
+  const form = $("#jobForm");
+  if (!form) return;
+  const role = $("#jRole"), hint = $("#jobHint"), file = $("#jResume"), fileName = $("#jResumeName"), btn = $('button[type="submit"]', form);
+  const pickText = () => formsOn() ? T("Resume chuno: PDF, Word ya photo · 5 MB tak", "Choose your resume: PDF, Word or image · up to 5 MB") : "Choose your resume (PDF). You'll attach it in WhatsApp next.";
+  if (formsOn()) {
+    btn.textContent = T("Application bhejo 📤", "Send application 📤");
+    setHint(hint, T("Resume ke saath seedha humare paas aayega.", "Comes straight to us, resume included."));
+    fileName.textContent = pickText();
+  }
+  $$(".job__apply").forEach((b) => b.addEventListener("click", () => {
+    role.value = b.dataset.role;
+    $("#apply").scrollIntoView({ behavior: "smooth", block: "start" });
+    setTimeout(() => $("#jName").focus({ preventScroll: true }), 600);
+  }));
+  file.addEventListener("change", async () => {
+    const f = file.files[0];
+    const err = formsOn() ? await checkFile(f, "resume") : "";
+    if (err) { file.value = ""; setHint(fileName, err, true); fileName.classList.remove("on"); return; }
+    setHint(fileName, f ? (formsOn() ? `📎 ${f.name}` : `📎 ${f.name}: attach this in WhatsApp after it opens`) : pickText());
+    fileName.classList.toggle("on", !!f);
+  });
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const name = $("#jName").value.trim(), phone = $("#jPhone").value.trim(), email = $("#jEmail").value.trim();
+    if (name.length < 2) { setHint(hint, T("Apna naam likho 🙂", "Please add your name 🙂"), true); $("#jName").focus(); return; }
+    if (!phoneOk(phone)) { setHint(hint, T("10 digit ka mobile number daalo.", "Please add a valid 10-digit mobile number."), true); $("#jPhone").focus(); return; }
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) { setHint(hint, T("Email sahi nahi lag raha.", "That email doesn't look right."), true); $("#jEmail").focus(); return; }
+    const f = file.files[0];
+    const fields = { role: role.value, name, phone, email, city: $("#jCity").value.trim(), portfolio: $("#jLink").value.trim(), why: $("#jWhy").value.trim() };
+    const wa = waFormat("Job application 💼", [
+      ["Role", fields.role], ["Name", name], ["Phone", phone], ["Email", email || null], ["City", fields.city || null],
+      ["Portfolio", fields.portfolio || null], ["Why me", fields.why || null],
+    ], f ? `📎 Attaching my resume (${f.name}) in this chat.` : "📎 I'll attach my resume in this chat.");
+    busy(btn, true, T("Bhej rahe hain…", "Sending…"));
+    const res = await sendEntry({ form: "careers", fields, files: f ? [f] : [], wa, website: honeypot(form), label: T("Job application", "Job application"),
+      done: () => T("Shukriya! Role khulte hi hum aapko contact karenge 🙌", "Thank you! We'll get in touch as soon as the role opens 🙌") });
+    busy(btn, false);
+    if (res.whatsapp) setHint(hint, "WhatsApp opened. Attach your resume there and press send. 🙌");
+    else if (res.ok) setHint(hint, T("Application mil gayi ✓", "Application received ✓"));
+  });
+}
+
+/* =========================================================
+   Gallery: reels, behind the scenes, prints and vlogs (data in js/media-data.js)
+   ========================================================= */
+const MEDIA_TYPES = {
+  reel:  { icon: "🎞️", hi: "Reel", en: "Reel", short: "Reel", bg: "linear-gradient(160deg,#FF8A4C,#FF5A1F 55%,#C73F0C)" },
+  bts:   { icon: "🎥", hi: "Behind the scenes", en: "Behind the scenes", short: "BTS", bg: "linear-gradient(160deg,#3A3A38,#141414)" },
+  print: { icon: "📸", hi: "Print", en: "Print", short: "Print", bg: "linear-gradient(160deg,#FFE58A,#F2B705)" },
+  vlog:  { icon: "📹", hi: "Vlog", en: "Vlog", short: "Vlog", bg: "linear-gradient(160deg,#8C6CF0,#5B2FC9)" },
+};
+const mediaSlug = (m) => (m.titleEn || m.title).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 48);
+const mediaTitle = (m) => (LANG === "en" ? m.titleEn || m.title : m.title);
+const mediaCaption = (m) => (LANG === "en" ? m.captionEn || m.caption : m.caption) || "";
+const mediaDate = (m) => { try { return new Date(m.date + "T00:00:00").toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }); } catch (e) { return m.date; } };
+const playable = (m) => !m.soon && (m.instagram || m.youtube || m.video || m.image || m.drive);
+const escHtml = (v) => String(v == null ? "" : v).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+
+function mediaThumb(m, cls = "mcard__media") {
+  const t = MEDIA_TYPES[m.type] || MEDIA_TYPES.reel;
+  let inner = `<span class="mthumb__emoji" aria-hidden="true">${m.emoji || t.icon}</span>`;
+  if (m.poster) inner = `<img src="${escHtml(m.poster)}" alt="" loading="lazy">`;
+  else if (m.image) inner = `<img src="${escHtml(m.image)}" alt="" loading="lazy">`;
+  else if (m.video) inner = `<video src="${escHtml(m.video)}" muted loop playsinline preload="metadata" aria-hidden="true"></video>`;
+  return `<span class="${cls}" style="--bg:${t.bg}">${inner}</span>`;
+}
+
+function initGallery() {
+  const grid = $("#mediaGrid");
+  const vlogList = $("#vlogList");
+  const sortMedia = (arr) => arr.slice().sort((a, b) => (a.soon === b.soon ? String(b.date).localeCompare(String(a.date)) : a.soon ? 1 : -1));
+  let list = sortMedia(window.MEDIA || []);
+  if (!grid && !vlogList) return;
+  let filter = "all", shown = [];
+  const box = $("#mediaBox"), stage = $("#mboxStage");
+  let at = 0;
+
+  function card(m, i) {
+    const t = MEDIA_TYPES[m.type] || MEDIA_TYPES.reel, video = m.type !== "print";
+    return `<button type="button" class="mcard mcard--${m.type}${m.soon ? " is-soon" : ""}" data-i="${i}" id="m-${mediaSlug(m)}">
+      ${mediaThumb(m)}
+      <span class="mcard__badge">${t.icon} <span class="mcard__lbl">${T(t.hi, t.en)}</span><span class="mcard__lbl--s">${t.short}</span></span>
+      ${m.duration ? `<span class="mcard__dur mono">${escHtml(m.duration)}</span>` : ""}
+      ${video && !m.soon ? `<span class="mcard__play" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg></span>` : ""}
+      ${m.soon ? `<span class="mcard__soon hand">${T("Jaldi aa raha hai", "Coming soon")}</span>` : ""}
+      <span class="mcard__text"><span class="mcard__title">${escHtml(mediaTitle(m))}</span><span class="mcard__date mono">${m.soon ? T("Aa raha hai", "Coming") + " " : ""}${mediaDate(m)}</span></span>
+    </button>`;
+  }
+
+  function render() {
+    if (grid) {
+      shown = list.filter((m) => filter === "all" || m.type === filter);
+      grid.innerHTML = shown.length ? shown.map(card).join("")
+        : `<p class="mgrid__empty">${T("Yahan abhi kuch nahi hai. Jaldi aayega! 🎬", "Nothing here yet. Coming soon! 🎬")}</p>`;
+      $$("#mediaFilter .mfilter__btn").forEach((b) => {
+        const n = b.dataset.filter === "all" ? list.length : list.filter((m) => m.type === b.dataset.filter).length;
+        $("b", b).textContent = n;
+      });
+      // videos without a poster play quietly while on screen
+      $$("video", grid).forEach((v) => io?.observe(v));
+    }
+    if (vlogList) {
+      const vlogs = list.filter((m) => m.type === "vlog");
+      vlogList.innerHTML = vlogs.map((m) => `<article class="vlog${m.soon ? " is-soon" : ""}">
+        ${mediaThumb(m, "vlog__thumb")}
+        <div class="vlog__body">
+          <p class="vlog__meta mono">${m.soon ? T("Aa raha hai", "Coming") + " · " : ""}${mediaDate(m)}${m.duration ? " · " + escHtml(m.duration) : ""}</p>
+          <h3 class="vlog__title">${escHtml(mediaTitle(m))}</h3>
+          <p class="vlog__cap">${escHtml(mediaCaption(m))}</p>
+          ${m.soon ? `<a href="#newsletter" class="btn btn--ghost btn--sm">🔔 ${T("Aane pe batao", "Notify me")}</a>`
+            : `<button type="button" class="btn btn--ink btn--sm" data-vlog="${list.indexOf(m)}">▶ ${T("Dekho", "Watch")}</button>`}
+        </div>
+      </article>`).join("") || `<p class="mgrid__empty">${T("Pehla episode jaldi! 🎬", "First episode coming soon! 🎬")}</p>`;
+    }
+  }
+
+  const io = "IntersectionObserver" in window && !matchMedia("(prefers-reduced-motion: reduce)").matches
+    ? new IntersectionObserver((es) => es.forEach((e) => (e.isIntersecting ? e.target.play().catch(() => {}) : e.target.pause())), { threshold: 0.4 }) : null;
+
+  $$("#mediaFilter .mfilter__btn").forEach((b) => b.addEventListener("click", () => {
+    filter = b.dataset.filter;
+    $$("#mediaFilter .mfilter__btn").forEach((x) => { x.classList.toggle("is-on", x === b); x.setAttribute("aria-pressed", x === b); });
+    render();
+  }));
+
+  /* ---- the viewer ---- */
+  function open(i, from = shown) {
+    if (!box) return;
+    shown = from; at = (i + shown.length) % shown.length;
+    const m = shown[at], t = MEDIA_TYPES[m.type] || MEDIA_TYPES.reel;
+    let html = "";
+    if (m.soon || !playable(m)) {
+      html = `<div class="mbox__placeholder" style="--bg:${t.bg}"><span aria-hidden="true">${m.emoji || t.icon}</span>
+        <p>${m.soon ? T("Ye episode jaldi aa raha hai 🎬", "This episode is coming soon 🎬") : T("Ye video jaldi yahan aayega 🎬", "This video is coming here soon 🎬")}</p></div>`;
+    } else if (m.instagram) {
+      const url = m.instagram.split("?")[0].replace(/\/?$/, "/");
+      html = `<iframe class="mbox__frame mbox__frame--ig" src="${escHtml(url)}embed/" title="${escHtml(mediaTitle(m))}" loading="lazy" allowfullscreen></iframe>`;
+    } else if (m.youtube) {
+      html = `<iframe class="mbox__frame mbox__frame--yt" src="https://www.youtube-nocookie.com/embed/${encodeURIComponent(m.youtube)}?autoplay=1&rel=0" title="${escHtml(mediaTitle(m))}" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe>`;
+    } else if (m.drive) {
+      html = `<iframe class="mbox__frame mbox__frame--drive" src="https://drive.google.com/file/d/${encodeURIComponent(m.drive)}/preview" title="${escHtml(mediaTitle(m))}" allow="autoplay; fullscreen" allowfullscreen></iframe>`;
+    } else if (m.video) {
+      html = `<video class="mbox__video" src="${escHtml(m.video)}" ${m.poster ? `poster="${escHtml(m.poster)}"` : ""} controls autoplay playsinline loop></video>`;
+    } else if (m.image) {
+      html = `<img class="mbox__img" src="${escHtml(m.image)}" alt="${escHtml(mediaTitle(m))}">`;
+    }
+    stage.innerHTML = html;
+    stage.className = "mbox__stage mbox__stage--" + (m.type === "vlog" || m.youtube ? "wide" : m.type === "print" ? "photo" : "tall");
+    const v = $("video", stage);
+    v?.addEventListener("loadedmetadata", () => { if (v.videoWidth > v.videoHeight * 1.1) stage.className = "mbox__stage mbox__stage--wide"; });
+    $("#mboxMeta").textContent = `${t.icon} ${T(t.hi, t.en)} · ${mediaDate(m)}${m.duration ? " · " + m.duration : ""}`;
+    $("#mboxTitle").textContent = mediaTitle(m);
+    $("#mboxCaption").textContent = mediaCaption(m);
+    const acts = [];
+    if (m.instagram) acts.push(`<a class="btn btn--ink btn--sm" href="${escHtml(m.instagram)}" target="_blank" rel="noopener">${T("Instagram pe kholo", "Open on Instagram")}</a>`);
+    if (m.youtube) acts.push(`<a class="btn btn--ink btn--sm" href="https://youtu.be/${encodeURIComponent(m.youtube)}" target="_blank" rel="noopener">${T("YouTube pe dekho", "Watch on YouTube")}</a>`);
+    if (m.soon) acts.push(`<a class="btn btn--accent btn--sm" href="#newsletter" data-close>🔔 ${T("Aane pe batao", "Notify me")}</a>`);
+    else if (!playable(m)) acts.push(`<a class="btn btn--ink btn--sm" href="https://instagram.com/makemeproto" target="_blank" rel="noopener">${T("Instagram pe follow karo", "Follow on Instagram")}</a>`);
+    acts.push(`<button type="button" class="btn btn--ghost btn--sm" data-share>${T("Link share karo", "Share link")}</button>`);
+    $("#mboxActions").innerHTML = acts.join("");
+    $$(".mbox__nav", box).forEach((n) => (n.hidden = shown.length < 2));
+    if (!box.open) box.showModal();
+    history.replaceState(null, "", "#m-" + mediaSlug(m));
+  }
+  function close() { if (box?.open) box.close(); }
+  box?.addEventListener("close", () => { stage.innerHTML = ""; if (/^#m-/.test(location.hash)) history.replaceState(null, "", location.pathname + location.search); });
+  box?.addEventListener("click", (e) => {
+    if (e.target === box || e.target.closest("[data-close]")) { close(); return; }
+    const step = e.target.closest("[data-step]");
+    if (step) open(at + Number(step.dataset.step), shown);
+    if (e.target.closest("[data-share]")) {
+      const url = location.href.split("#")[0] + "#m-" + mediaSlug(shown[at]);
+      if (navigator.share) navigator.share({ title: mediaTitle(shown[at]), url }).catch(() => {});
+      else navigator.clipboard?.writeText(url).then(() => toast({ kind: "ok", icon: "🔗", title: T("Link copy ho gaya", "Link copied"), timeout: 3000 }));
+    }
+  });
+  box?.addEventListener("keydown", (e) => { if (e.key === "ArrowRight") open(at + 1, shown); if (e.key === "ArrowLeft") open(at - 1, shown); });
+  let sx = null;
+  box?.addEventListener("touchstart", (e) => { sx = e.touches[0].clientX; }, { passive: true });
+  box?.addEventListener("touchend", (e) => { if (sx == null) return; const dx = e.changedTouches[0].clientX - sx; if (Math.abs(dx) > 60) open(at + (dx < 0 ? 1 : -1), shown); sx = null; });
+
+  grid?.addEventListener("click", (e) => { const c = e.target.closest(".mcard"); if (c) open(Number(c.dataset.i), shown); });
+  vlogList?.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-vlog]"); if (!b) return;
+    const vlogs = list.filter((m) => m.type === "vlog");
+    open(vlogs.indexOf(list[Number(b.dataset.vlog)]), vlogs);
+  });
+
+  render();
+  addEventListener("mmp:lang", render);
+  // a shared link like media.html#m-our-logo-comes-to-life opens that item
+  const openFromHash = () => {
+    const hit = location.hash.startsWith("#m-") ? list.findIndex((m) => "#m-" + mediaSlug(m) === location.hash) : -1;
+    if (hit > -1 && !box?.open) setTimeout(() => open(hit, list), 300);
+    return hit > -1;
+  };
+  const opened = openFromHash();
+
+  // posts published from the MakeMeProto Ops app (photos and videos kept in Google Drive)
+  if (CONFIG.forms?.endpoint) {
+    fetch(CONFIG.forms.endpoint, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify({ form: "gallery" }) })
+      .then((r) => r.json())
+      .then((res) => {
+        const items = (res && res.ok && Array.isArray(res.items) ? res.items : []).filter((m) => m && m.title && MEDIA_TYPES[m.type]);
+        if (!items.length) return;
+        const ids = new Set(items.map((m) => m.id));
+        // once real posts exist, the placeholder samples step aside
+        list = sortMedia(items.concat((window.MEDIA || []).filter((m) => !m.sample && !ids.has(m.id))));
+        render();
+        if (!opened) openFromHash();
+      })
+      .catch(() => { /* offline or blocked: the built-in list still shows */ });
+  }
+}
+
+/* =========================================================
+   The Proto Post: newsletter sign-up (any form with data-newsletter) and one-click unsubscribe
+   ========================================================= */
+function initNewsletter() {
+  $$("form[data-newsletter]").forEach((form) => {
+    const email = $('input[name="email"]', form), hint = $("[data-hint]", form), btn = $('button[type="submit"]', form);
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const v = email.value.trim();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(v)) { setHint(hint, T("Email sahi nahi lag raha.", "That email doesn't look right."), true); email.focus(); return; }
+      const fields = { email: v, name: $('input[name="name"]', form)?.value.trim() || "", topics: $$('input[name="topics"]:checked', form).map((c) => c.value).join(", "), language: LANG === "en" ? "English" : "Hinglish" };
+      busy(btn, true, T("Ruko…", "One sec…"));
+      const res = await sendEntry({ form: "newsletter", fields, website: honeypot(form), label: "The Proto Post", chat: false,
+        doneTitle: (ref, r) => r && r.already ? T("Aap pehle se andar ho 💌", "You're already in 💌") : T("Aap andar ho! 💌", "You're in! 💌"),
+        wa: waFormat("Newsletter 💌", [["Email", v], ["Name", fields.name || null]], "Please add me to The Proto Post."),
+        done: (ref, r) => r && r.already ? T("Aap pehle se subscribed ho 💌 Agla email jaldi!", "You're already subscribed 💌 The next issue is on its way!")
+          : T("Welcome! Inbox check karo, ek welcome email bheja hai (spam mein bhi dekh lena).", "Welcome aboard! We've sent you a welcome email (check spam just in case).") });
+      busy(btn, false);
+      if (res.ok) { setHint(hint, T("Subscribed ✓", "Subscribed ✓")); form.reset(); }
+    });
+  });
+
+  // media.html?unsubscribe=KEY (from the link in our emails)
+  const key = new URLSearchParams(location.search).get("unsubscribe");
+  const box = $("#unsubscribe");
+  if (!key || !box) return;
+  box.hidden = false;
+  const yes = $("#unsubYes"), msg = $("#unsubMsg");
+  yes.addEventListener("click", async () => {
+    busy(yes, true, T("Ruko…", "One sec…"));
+    try {
+      const r = await postEntry({ form: "unsubscribe", fields: { key }, elapsed: Date.now() - PAGE_START, source: location.hostname || "local file" });
+      if (r && r.ok) {
+        $(".unsub__actions", box).hidden = true;
+        $("h2", box).textContent = T("Unsubscribe ho gaya 💔", "You're unsubscribed 💔");
+        msg.textContent = T("Ab koi newsletter email nahi aayega. Jab mann ho, wapas aa jaana!", "You won't get any more newsletter emails. Come back any time!");
+        history.replaceState(null, "", location.pathname);
+        setTimeout(() => (box.hidden = true), 5000);
+      } else { msg.textContent = (r && r.message) || T("Kuch gadbad hui. Humein email karo.", "Something went wrong. Please email us."); busy(yes, false); }
+    } catch (e) { msg.textContent = T("Network nahi mila. Dobara try karo.", "No connection. Please try again."); busy(yes, false); }
+  });
+}
+
+/* =========================================================
+   Track order: reference + phone → live status from our sheet (Quotes tab)
+   ========================================================= */
+const TRACK_STEPS = [
+  { icon: "🧾", hi: "Mil gaya", en: "Received" },
+  { icon: "✅", hi: "Confirm", en: "Confirmed" },
+  { icon: "🖨️", hi: "Print ho raha", en: "Printing" },
+  { icon: "📦", hi: "Ready", en: "Ready" },
+  { icon: "🚚", hi: "Raste mein", en: "Shipped" },
+  { icon: "🎉", hi: "Pahunch gaya", en: "Delivered" },
+];
+function trackHeadline(r) {
+  const n = r.firstName ? r.firstName + ", " : "";
+  if (r.state === "cancelled") return T(`${n}ye order cancel ho gaya hai`, `${n}this order was cancelled`);
+  if (r.state === "hold") return T(`${n}aapka order abhi hold pe hai ⏸️`, `${n}your order is on hold ⏸️`);
+  if (r.state === "quoted") return T(`${n}aapka quote ready hai 💬`, `${n}your quote is ready 💬`);
+  return [
+    T(`${n}aapki request humein mil gayi 🧾`, `${n}we've got your request 🧾`),
+    T(`${n}aapka order confirm hai ✅`, `${n}your order is confirmed ✅`),
+    T(`${n}aapka order print ho raha hai 🖨️`, `${n}your order is on the printer 🖨️`),
+    T(`${n}aapka order ready hai 📦`, `${n}your order is ready 📦`),
+    T(`${n}aapka order raste mein hai 🚚`, `${n}your order is on its way 🚚`),
+    T(`${n}order pahunch gaya! 🎉`, `${n}your order was delivered! 🎉`),
+  ][Math.max(0, Math.min(5, r.stage))];
+}
+function trackNext(r) {
+  if (r.state === "cancelled") return T("Koi sawaal ho toh WhatsApp pe poochho.", "If you have any questions, message us on WhatsApp.");
+  if (r.state === "hold") return T("Hum aapse WhatsApp pe baat karke aage badhenge.", "We'll message you on WhatsApp to sort out the next step.");
+  if (r.state === "quoted") return T("WhatsApp pe price confirm karo aur advance bhejo, phir printing shuru.", "Confirm the price on WhatsApp and pay the advance, and we'll start printing.");
+  return [
+    T("Hum aapki file check karke WhatsApp pe final price bhejenge.", "We're checking your file and will WhatsApp you the final price."),
+    T("Aapka order print queue mein hai. Jaldi printer pe hoga.", "Your order is in the print queue and will be on the printer soon."),
+    T("Print ke baad hum isse check karke pack karenge.", "Once it's printed, we'll check it and pack it."),
+    T("Courier ya pickup ke liye taiyaar. Hum details bhejenge.", "It's ready for the courier or pickup. We'll send you the details."),
+    T("Tracking number se courier ki website pe dekh sakte ho.", "Use the tracking number on the courier's website to follow it."),
+    T("Kaisa laga? Ek photo bhejo, humein bahut pasand aata hai!", "How did it turn out? Send us a photo, we love seeing them!"),
+  ][Math.max(0, Math.min(5, r.stage))];
+}
+
+function initTrack() {
+  const form = $("#trackForm");
+  if (!form) return;
+  const ref = $("#tRef"), phone = $("#tPhone"), hint = $("#trackHint"), btn = $("#trackBtn"), out = $("#trackResult");
+  let last = null;
+  const q = new URLSearchParams(location.search).get("ref");
+  if (q) { ref.value = q.toUpperCase().slice(0, 12); setTimeout(() => phone.focus({ preventScroll: true }), 300); }
+  ref.addEventListener("input", () => { const p = ref.selectionStart; ref.value = ref.value.toUpperCase().replace(/\s/g, ""); ref.setSelectionRange(p, p); });
+
+  function render(r) {
+    const stopped = r.state === "cancelled" || r.state === "hold";
+    const at = stopped ? -1 : r.stage;
+    const steps = TRACK_STEPS.map((st, i) => `<li class="tstep${i < at || (i === at && r.stage === 5) ? " is-done" : ""}${i === at && r.stage !== 5 ? " is-now" : ""}">
+        <span class="tstep__dot" aria-hidden="true">${i < at || r.stage === 5 ? "✓" : st.icon}</span><span class="tstep__label">${T(st.hi, st.en)}</span></li>`).join("");
+    const item = [r.item.quantity && r.item.quantity + " ×", r.item.material, r.item.colour && r.item.colour !== "Not sure" ? r.item.colour : "", r.item.infill && r.item.infill + " infill"].filter(Boolean).join(" · ");
+    const rows = [
+      [T("Request mili", "Received"), r.received],
+      [T("Kab tak", "Expected by"), r.expected],
+      [T("Order", "Item"), item],
+      [T("Size", "Size"), r.item.size],
+      [T("Website estimate", "Website estimate"), r.estimate],
+      [T("Courier", "Courier"), r.courier],
+      [T("Tracking number", "Tracking number"), r.tracking],
+    ].filter(([, v]) => v);
+    const pct = stopped ? 0 : Math.round((Math.max(0, r.stage) / 5) * 100);
+    out.innerHTML = `<div class="trackres__card${stopped ? " is-stopped" : ""}${r.stage === 5 ? " is-done" : ""}">
+      <div class="trackres__head">
+        <div>
+          <p class="trackres__ref mono">${T("Order", "Order")} ${escHtml(r.ref)} · ${T("Status", "Status")}: <b>${escHtml(r.status)}</b></p>
+          <h2 class="trackres__title">${escHtml(trackHeadline(r))}</h2>
+          <p class="trackres__next">${escHtml(trackNext(r))}</p>
+        </div>
+        <button type="button" class="btn btn--ghost btn--sm" data-refresh>↻ ${T("Refresh", "Refresh")}</button>
+      </div>
+      ${stopped ? `<p class="trackres__banner">${r.state === "hold" ? "⏸️" : "✖️"} ${escHtml(r.status)}</p>`
+        : `<div class="tsteps-bar" style="--frac:${(pct / 100).toFixed(2)}"><ol class="tstepper" aria-label="${T("Order ki progress", "Order progress")}">${steps}</ol></div>`}
+      ${r.update ? `<div class="trackres__update"><span aria-hidden="true">💬</span><div><b>${T("Humari taraf se update", "Update from us")}</b><p>${escHtml(r.update)}</p></div></div>` : ""}
+      ${(r.photos || []).length ? `<div class="trackres__photos"><b>${T("Aapke print ki photos", "Photos of your print")}</b><div>${r.photos.map((ph) => `<a href="${escHtml(ph.full)}" target="_blank" rel="noopener"><img src="${escHtml(ph.thumb)}" alt="${T("Order ki photo", "Order photo")}" loading="lazy"></a>`).join("")}</div></div>` : ""}
+      ${rows.length ? `<dl class="trackres__info">${rows.map(([k, v]) => `<div><dt class="mono">${escHtml(k)}</dt><dd>${escHtml(v)}</dd></div>`).join("")}</dl>` : ""}
+      <div class="trackres__actions">
+        <a class="btn btn--ink" href="${waLink(waFormat("Order status 🔍", [["Reference", r.ref], ["Status shown", r.status]], "Hi! I have a question about my order."))}" target="_blank" rel="noopener">💬 ${T("Is order ke baare mein WhatsApp karo", "Ask about this order on WhatsApp")}</a>
+        <button type="button" class="btn btn--ghost" data-another>${T("Doosra order track karo", "Track another order")}</button>
+      </div>
+    </div>`;
+    out.hidden = false;
+    requestAnimationFrame(() => out.querySelector(".trackres__card")?.classList.add("show"));
+    if (r.stage === 5 && !stopped) window.mmpGuide?.cheer?.();
+  }
+
+  async function lookup(scroll = true) {
+    const r0 = ref.value.trim().toUpperCase(), p0 = phone.value.trim();
+    if (!/^[QCJN]-\d{4}-[A-Z0-9]{3}$/.test(r0)) { setHint(hint, T("Reference aisa dikhta hai: Q-2411-ABC", "The reference looks like Q-2411-ABC."), true); ref.focus(); return; }
+    if (!phoneOk(p0)) { setHint(hint, T("Order wala 10 digit mobile number daalo.", "Please add the 10-digit mobile number you used for the order."), true); phone.focus(); return; }
+    if (!formsOn()) { window.open(waLink(waFormat("Order status 🔍", [["Reference", r0], ["Phone", p0]])), "_blank", "noopener"); return; }
+    setHint(hint, "");
+    busy(btn, true, T("Dhoondh rahe hain…", "Looking it up…"));
+    try {
+      const r = await postEntry({ form: "track", fields: { ref: r0, phone: p0 }, website: honeypot(form), source: location.hostname || "local file" });
+      if (r && r.ok) {
+        last = r; render(r);
+        if (scroll) out.scrollIntoView({ behavior: "smooth", block: "start" });
+        history.replaceState(null, "", location.pathname + "?ref=" + encodeURIComponent(r.ref));
+      } else {
+        out.hidden = true;
+        setHint(hint, (r && r.message) || T("Ye order nahi mila.", "We couldn't find that order."), true);
+      }
+    } catch (e) {
+      setHint(hint, T("Network nahi mila. Dobara try karo.", "No connection. Please try again."), true);
+    } finally { busy(btn, false); }
+  }
+
+  form.addEventListener("submit", (e) => { e.preventDefault(); lookup(); });
+  out.addEventListener("click", (e) => {
+    if (e.target.closest("[data-refresh]")) lookup(false);
+    if (e.target.closest("[data-another]")) { out.hidden = true; ref.value = ""; ref.focus(); form.scrollIntoView({ behavior: "smooth", block: "center" }); history.replaceState(null, "", location.pathname); }
+  });
+  addEventListener("mmp:lang", () => { if (last && !out.hidden) render(last); });
 }
 
 /* ---------- Colour theme switcher ---------- */
@@ -834,15 +1592,28 @@ function initProgress() {
 
 /* ---------- Hero doodles drift with the mouse ---------- */
 function initDoodles() {
-  const wrap = $("#doodles"), hero = $(".hero");
-  if (!wrap || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-  hero.addEventListener("pointermove", (e) => {
-    if (e.pointerType === "touch") return;
-    const r = hero.getBoundingClientRect();
-    wrap.style.setProperty("--mx", ((e.clientX - r.left) / r.width - 0.5).toFixed(3));
-    wrap.style.setProperty("--my", ((e.clientY - r.top) / r.height - 0.5).toFixed(3));
+  // every screen with doodles (and the home collage) drifts with the mouse
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  $$(".doodles").forEach((wrap) => {
+    const sec = wrap.parentElement;
+    sec.addEventListener("pointermove", (e) => {
+      if (e.pointerType === "touch") return;
+      const r = sec.getBoundingClientRect();
+      sec.style.setProperty("--mx", ((e.clientX - r.left) / r.width - 0.5).toFixed(3));
+      sec.style.setProperty("--my", ((e.clientY - r.top) / r.height - 0.5).toFixed(3));
+    });
+    sec.addEventListener("pointerleave", () => { sec.style.setProperty("--mx", 0); sec.style.setProperty("--my", 0); });
   });
-  hero.addEventListener("pointerleave", () => { wrap.style.setProperty("--mx", 0); wrap.style.setProperty("--my", 0); });
+  // phones: a gentle drift from tilting / scrolling instead of the mouse
+  if (matchMedia("(hover: none)").matches) {
+    addEventListener("scroll", () => {
+      $$(".doodles").forEach((wrap) => {
+        const sec = wrap.parentElement, r = sec.getBoundingClientRect();
+        if (r.bottom < 0 || r.top > innerHeight) return;
+        sec.style.setProperty("--my", (-(r.top / innerHeight)).toFixed(3));
+      });
+    }, { passive: true });
+  }
 }
 
 /* ---------- "Kiske liye?" tabs ---------- */
@@ -896,12 +1667,11 @@ function initUses() {
 
 /* ---------- "Kitne ka padega?" examples: same formula as the calculator ---------- */
 function initExamples() {
-  $$(".ex__price").forEach((el) => {
-    const g = +el.dataset.grams, mat = CONFIG.materials[el.dataset.mat], q = +el.dataset.qty || 1;
-    const total = g * mat.rate * q;
-    el.textContent = total <= CONFIG.minOrder ? inr(CONFIG.minOrder)
-      : `${inr(Math.max(CONFIG.minOrder, total * 0.9))}–${inr(total * 1.15)}`;
+  const paint = () => $$(".ex__price").forEach((el) => {
+    el.textContent = priceText(quotePrice(el.dataset.mat, +el.dataset.grams, +el.dataset.qty || 1)).replace(" – ", "–");
   });
+  paint();
+  document.addEventListener("mmp:pricing", paint);
   $$(".ex__try").forEach((b) => b.addEventListener("click", () => {
     const grams = $("#manualGrams"), material = $("#material");
     material.value = b.dataset.mat;
@@ -998,6 +1768,21 @@ function initGuide() {
         ? ["Psst! 👋 Main Proto. Printer pe tap karo, ya ye dabao 👇", "Psst! 👋 I'm Proto. Tap the printer, or tap here 👇"]
         : ["Psst! 👋 Main Proto. Printer pe mouse upar-neeche karo, ya ye dabao 👇", "Psst! 👋 I'm Proto. Move your mouse over the printer, or tap here 👇"]).concat([ { hi: "▶ Print karke dikhao", en: "▶ Show me a print", run: () => { scrollToPrinter(); setTimeout(() => P()?.print(), 400); } }]),
     services: ["Kuch bhi banwana ho, yahan se shuru karo 🛠️", "Whatever you need made, start here 🛠️"],
+    make: ["Jo aap pe fit baithe, wahi chuno 👆", "Tap the one that sounds like you 👆"],
+    intro: ["Neeche ek printer hai, khud chalake dekho 👇", "There's a printer just below, try it yourself 👇", { hi: "🖨️ Printer dikhao", en: "🖨️ Show me", run: () => $("#play")?.scrollIntoView({ behavior: "smooth" }) }],
+    hello: ["WhatsApp sabse fast hai, try karo 💬", "WhatsApp is fastest, give it a try 💬"],
+    "page-pricing": ["STL hai? Neeche daalo, price turant ⚡", "Got an STL? Drop it below for an instant price ⚡", { hi: "📂 STL chuno", en: "📂 Choose STL", run: () => $("#stlFile")?.click() }],
+    "page-services": ["Apna kaam chuno, baaki hum sambhal lenge 🛠️", "Pick what you need, we'll handle the rest 🛠️"],
+    "page-guide": ["Pehli baar print kar rahe ho? Yahan se shuru karo 📒", "First print? Start here 📒"],
+    "page-community": ["Printer hai? Adda join karo, free help 🧡", "Got a printer? Join the Adda, free help 🧡"],
+    "page-about": ["Hum dono se milo 👋 Polaroid pe tap karo", "Meet us both 👋 Tap a polaroid"],
+    "page-careers": ["Pasand ka role chuno, apply karo 💼", "Pick a role and apply 💼"],
+    "page-track": ["Reference aur number daalo, main dhoondhta hoon 🔍", "Enter your reference and number, I'll find it 🔍"],
+    "page-404": ["Main bhi dhoond raha hoon 🔍 Neeche wale links try karo!", "I'm looking for it too 🔍 Try the links below!"],
+    "page-media": ["Koi bhi reel tap karo, yahin chalegi 🎬", "Tap any reel to play it right here 🎬"],
+    "page-terms": ["Simple bhasha mein likha hai, padh lo 📜", "Written in plain words, have a read 📜"],
+    "page-privacy": ["Aapka data safe hai, kabhi bechte nahi 🔒", "Your data is safe, we never sell it 🔒"],
+    "page-contact": ["Form bharo, WhatsApp khul jaayega 💬", "Fill the form and WhatsApp opens 💬"],
     uses: ["Apna type chuno: student, startup, ghar… 👆", "Pick who you are: student, startup, home… 👆"],
     process: ["Sirf 4 steps. Main bhi aise hi bana tha 😎", "Just 4 steps. That's how I was made too 😎"],
     quote: ["STL hai? Daalo, price turant milega ⚡", "Got an STL? Drop it in for an instant price ⚡", { hi: "📂 STL chuno", en: "📂 Choose STL", run: () => $("#stlFile")?.click() }],
@@ -1011,7 +1796,8 @@ function initGuide() {
     reviews: ["Pehla review aapka ho sakta hai ⭐", "The first review could be yours ⭐"],
     faq: ["Sawaal hai? Bindaas pucho 🙋", "Got questions? Ask away 🙋"],
   };
-  let current = "hero", quiet = false, hideT = 0, lastSaid = 0, dwellT = 0;
+  const pageKey = $("#play") ? "intro" : $(".hero") ? "hero" : "page-" + (document.body.dataset.page || "");
+  let shownKey = "", current = pageKey, quiet = false, hideT = 0, lastSaid = 0, dwellT = 0;
   const seen = new Set();
   // reading time: ~0.4 s a word + a calm buffer, between 6 and 15 seconds
   const readMs = (str, hasBtn) => Math.min(15000, Math.max(6000, str.split(/\s+/).length * 420 + 3500 + (hasBtn ? 3000 : 0)));
@@ -1029,7 +1815,7 @@ function initGuide() {
     bubble.classList.remove("show"); void bubble.offsetWidth; bubble.classList.add("show");
     window.fitGuideBubble?.();
     g.classList.remove("hop"); void g.offsetWidth; g.classList.add("hop");
-    seen.add(key); lastSaid = Date.now();
+    seen.add(key); lastSaid = Date.now(); shownKey = key;
     clearTimeout(hideT);
     hideT = setTimeout(hide, readMs(msg, !!btn));
   }
@@ -1047,7 +1833,7 @@ function initGuide() {
     say("hero", true);
   });
   // which section is in the middle of the screen?
-  const map = [[".hero", "hero"], ["#services", "services"], ["#uses", "uses"], ["#process", "process"], ["#quote", "quote"],
+  const map = [[".intro", "intro"], ["#play", "hero"], ["#make", "make"], ["#ourwork", "work"], ["#hello", "hello"], ["#services", "services"], ["#uses", "uses"], ["#process", "process"], ["#quote", "quote"],
     ["#prices", "prices"], ["#materials", "materials"], ["#fixer", "fixer"], ["#work", "work"], ["#makers", "makers"],
     ["#tips", "tips"], ["#adda", "adda"], ["#reviews", "reviews"], ["#faq", "faq"], ["#contact", "contact"]];
   if ("IntersectionObserver" in window) {
@@ -1057,6 +1843,7 @@ function initGuide() {
         const key = en.target.dataset.guide;
         if (key === current) return;
         current = key;
+        if (shownKey === "intro" && key !== "intro" && bubble.classList.contains("show")) hide();   // that tip was about getting here
         g.classList.toggle("away", key === "contact");   // Proto goes "home" to the contact form
         clearTimeout(dwellT);
         if (key === "contact" || seen.has(key)) return;  // each tip once; tap Proto to hear it again
@@ -1069,7 +1856,10 @@ function initGuide() {
   }
   // first tip: on laptops right away; on phones only once the printer is actually on screen
   const frameEl = $(".printer__frame");
-  if (innerWidth > 860 || !frameEl || !("IntersectionObserver" in window)) setTimeout(() => say("hero"), 3000);
+  const firstTip = () => setTimeout(() => { if (!seen.has(pageKey) && current === pageKey) say(pageKey); }, 2500);
+  if (document.body.classList.contains("is-being-born")) addEventListener("mmp:born", () => { if (pageKey !== "hero") firstTip(); }, { once: true });
+  else if (pageKey !== "hero") firstTip();
+  else if (innerWidth > 860 || !frameEl || !("IntersectionObserver" in window)) setTimeout(() => say("hero"), 3000);
   else {
     const po = new IntersectionObserver((en) => {
       if (!en[0].isIntersecting) return;
@@ -1153,7 +1943,7 @@ function initGuideFun() {
 
   /* smart placement: when he talks, stand where the bubble covers the least real content */
   let pinned = false, tuckT = 0;
-  const IMPORTANT = "h1,h2,h3,.hero__lead,.hero__nofile,.hero__chips,.section__head p,.section__sub,.eyebrow,.btn,.hero__cta,input,select,textarea,.printer__frame,.shelf,.spools,.printer__readout,.card,.ex,.mat,.uses__panel,.uses__tabs,.quote__result,.drop,.compare,.notebook,.maker,.note,.fix,.tile,summary,.step,.nameideas,.nametag,.review__card,.adda__card,.contact__form";
+  const IMPORTANT = ".job,.legal__toc,.faq__chips,.path,.play__title,.homecta__btns,.fixer__steps,.makeit,.snap,.chatmock,.intro__tag,h1,h2,h3,.hero__lead,.hero__nofile,.hero__chips,.section__head p,.section__sub,.eyebrow,.btn,.hero__cta,input,select,textarea,.printer__frame,.shelf,.spools,.printer__readout,.card,.ex,.mat,.uses__panel,.uses__tabs,.quote__result,.drop,.compare,.notebook,.maker,.note,.fix,.tile,summary,.step,.nameideas,.nametag,.review__card,.adda__card,.contact__form";
   function overlap(a, b) { const w = Math.min(a.right, b.right) - Math.max(a.left, b.left), h = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top); return w > 0 && h > 0 ? w * h : 0; }
   function findSpot() {
     if (pinned || g.classList.contains("dragging") || g.classList.contains("away")) return;
@@ -1301,9 +2091,336 @@ function initProto() {
   } else proto.classList.add("is-up");
 }
 
+/* ---------- Home: glide between screen 1 (intro) and screen 2 (printer) on laptops ----------
+   Scroll down from the intro → glides to the printer. Scroll up at the printer → glides back to the top.
+   Everywhere else the page scrolls normally. Phones and small screens are never touched. */
+function initScreens() {
+  const play = $("#play"), intro = $(".intro");
+  if (!play || !intro) return;
+  const fits = matchMedia("(min-width: 861px) and (min-height: 640px) and (pointer: fine)");
+  const navH = () => $(".nav")?.offsetHeight || 72;
+  const playTop = () => Math.round(play.getBoundingClientRect().top + scrollY - navH());
+  let busy = false;
+  const glide = (y) => {
+    busy = true;
+    scrollTo({ top: y, behavior: "smooth" });
+    const t0 = performance.now();
+    const done = () => (Math.abs(scrollY - y) < 2 || performance.now() - t0 > 1000) ? setTimeout(() => { busy = false; settle = true; }, 120) : requestAnimationFrame(done);
+    requestAnimationFrame(done);
+  };
+  // a trackpad swipe keeps sending wheel events (momentum) after we glide: ignore them until the swipe ends
+  let lastWheel = 0, settle = false;
+  addEventListener("wheel", (e) => {
+    if (!fits.matches || e.ctrlKey || Math.abs(e.deltaY) < Math.abs(e.deltaX)) return;
+    const now = performance.now(), gap = now - lastWheel; lastWheel = now;
+    const pt = playTop(), y = scrollY;
+    if (busy) { e.preventDefault(); settle = true; return; }
+    if (settle) { if (gap < 220) { e.preventDefault(); return; } settle = false; }
+    if (e.deltaY > 0 && y < pt - 4) { e.preventDefault(); glide(pt); }                  // intro → printer
+    else if (e.deltaY < 0 && y > 4 && y <= pt + 4) { e.preventDefault(); glide(0); }    // printer → intro
+  }, { passive: false });
+  addEventListener("keydown", (e) => {
+    if (!fits.matches || busy || e.target.closest("input, textarea, select, [contenteditable]")) return;
+    const pt = playTop(), y = scrollY;
+    const down = ["PageDown", "ArrowDown", " "].includes(e.key) && !e.shiftKey, up = ["PageUp", "ArrowUp"].includes(e.key) || (e.key === " " && e.shiftKey);
+    if (down && y < pt - 4) { e.preventDefault(); glide(pt); }
+    else if (up && y > 4 && y <= pt + 4) { e.preventDefault(); glide(0); }
+  });
+}
+
+/* ---------- First visit: Proto is "born" out of the logo ----------
+   The word "makemeproto" appears; the two o's of "proto" fly into place as his eyes while every other
+   letter swirls into his body. He opens his eyes for the first time, yawns and stretches, looks around
+   at the world, then flies to his corner and becomes the guide.
+   Plays once per visitor (localStorage), never with reduced motion, and can always be skipped.
+   Replay any time with ?intro in the address. */
+function initBirth() {
+  let seen = false;
+  try { seen = localStorage.getItem("mmp-born") === "1"; } catch (e) {}
+  const force = /[?&]intro\b/.test(location.search);
+  const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  if ((seen && !force) || (reduce && !force) || !Element.prototype.animate) return false;
+  const remember = () => { try { localStorage.setItem("mmp-born", "1"); } catch (e) {} };
+
+  document.body.classList.add("is-being-born");
+  const letters = "makemeproto".split("");
+  const eyeIdx = [8, 10];                       // the two o's in "proto"
+  const eyeSvg = (x) => `<g class="born__eye" transform="translate(${x} 50)">
+      <g class="born__ball"><circle r="10" fill="#fff"/><g class="born__look"><g class="born__track"><circle class="proto__pupil" r="4.5"/><circle class="born__shine" cx="-1.6" cy="-1.8" r="1.5"/></g></g></g>
+      <path class="born__shut" d="M-8 0q8 6 16 0"/><path class="born__happy" d="M-8 3q8-10 16 0"/></g>`;
+  const ov = document.createElement("div");
+  ov.className = "born";
+  ov.setAttribute("role", "dialog");
+  ov.setAttribute("aria-label", "MakeMeProto intro");
+  ov.innerHTML = `
+    <div class="born__stage">
+      <span class="born__ring" aria-hidden="true"></span>
+      <p class="born__word" aria-label="makemeproto">${letters.map((c, i) => `<span class="born__l${i === 4 || i === 5 ? " born__l--me" : ""}${eyeIdx.includes(i) ? " born__l--o" : ""}">${c}${eyeIdx.includes(i) ? '<i class="born__op"></i>' : ""}</span>`).join("")}</p>
+      <svg class="born__bot" viewBox="0 0 120 110" aria-hidden="true">
+        <ellipse class="born__shadow" cx="60" cy="102" rx="40" ry="4"/>
+        <g class="born__jump">
+          <g class="born__armL"><path class="born__arm" d="M22 60c-10-4-14-14-12-24"/></g>
+          <g class="born__body">
+            <path class="proto__side born__side" d="M98 26 112 14v62l-14 14Z"/>
+            <path class="proto__top born__top" d="M22 26 36 14h76L98 26Z"/>
+            <rect class="proto__front born__front" x="22" y="26" width="76" height="64" rx="6"/>
+            <path class="proto__lines" d="M22 46h76M22 66h76"/>
+            ${eyeSvg(46)}${eyeSvg(74)}
+            <path class="born__brow" d="M37 35q9-5 18 0"/><path class="born__brow" d="M65 35q9-5 18 0"/>
+            <circle class="born__blush" cx="33" cy="69" r="5"/><circle class="born__blush" cx="87" cy="69" r="5"/>
+            <path class="proto__mouth born__smile" d="M50 72q10 8 20 0"/>
+            <ellipse class="born__o" cx="60" cy="75" rx="5" ry="6"/>
+            <ellipse class="born__yawn" cx="60" cy="76" rx="9" ry="10"/>
+            <g class="born__grin"><path d="M47 69q13 16 26 0Z"/><path class="born__tongue" d="M54 76.4q6 4 12 0q-6-3-12 0Z"/></g>
+          </g>
+          <g class="born__armR"><path class="born__arm" d="M111 58c10-4 14-14 12-24"/></g>
+        </g>
+      </svg>
+      <p class="born__say hand" aria-live="polite"></p>
+    </div>
+    <button type="button" class="born__skip">${T("Skip karo ›", "Skip ›")}</button>`;
+  document.body.appendChild(ov);
+
+  const $o = (sel) => ov.querySelector(sel), $$o = (sel) => [...ov.querySelectorAll(sel)];
+  const stage = $o(".born__stage"), word = $o(".born__word"), spans = $$o(".born__l"), bot = $o(".born__bot"), say = $o(".born__say");
+  const jump = $o(".born__jump"), shadow = $o(".born__shadow"), front = $o(".born__front");
+  const balls = $$o(".born__ball"), looks = $$o(".born__look"), tracks = $$o(".born__track");
+  const shuts = $$o(".born__shut"), happys = $$o(".born__happy"), brows = $$o(".born__brow"), blush = $$o(".born__blush");
+  const smile = $o(".born__smile"), mouthO = $o(".born__o"), yawn = $o(".born__yawn"), grin = $o(".born__grin");
+  const armL = $o(".born__armL"), armR = $o(".born__armR");
+  const anims = [];
+  const A = (el, kf, opt) => { const a = el.animate(kf, { fill: "forwards", easing: "cubic-bezier(.3,1.3,.5,1)", ...opt }); anims.push(a); return a; };
+  const AA = (els, kf, opt) => els.forEach((el, k) => A(el, typeof kf === "function" ? kf(k) : kf, opt));
+  const show = (els, on, ms = 200, delay = 0) => AA([].concat(els), [{ opacity: on ? 0 : 1 }, { opacity: on ? 1 : 0 }], { duration: ms, delay, easing: "ease-out" });
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  let done = false, alive = false, tracking = false;
+  const W = async (ms) => { await wait(ms); if (done) throw 0; };
+  const later = (ms, fn) => setTimeout(() => { if (!done) fn(); }, ms);
+  const talk = (hi, en) => { say.textContent = T(hi, en); A(say, [{ opacity: 0, transform: "translate(-50%, 10px) scale(.8) rotate(-4deg)" }, { opacity: 1, transform: "translate(-50%, 0) scale(1) rotate(0)" }], { duration: 380 }); };
+
+  // little floating feelings (z, !, ?, hearts, sparkles), placed in Proto's own coordinates
+  const fx = (txt, vx, vy, { dx = 0, dy = -50, rot = 0, dur = 1100, size = 1, cls = "" } = {}) => {
+    const s = stage.getBoundingClientRect(), b = bot.getBoundingClientRect();
+    const e = document.createElement("span");
+    e.className = "born__fx hand " + cls; e.textContent = txt; e.setAttribute("aria-hidden", "true");
+    e.style.left = b.left - s.left + vx * b.width / 120 + "px"; e.style.top = b.top - s.top + vy * b.height / 110 + "px"; e.style.setProperty("--s", size);
+    stage.appendChild(e);
+    e.animate([{ opacity: 0, transform: "translate(-50%,-50%) scale(.3)" },
+      { opacity: 1, transform: `translate(calc(-50% + ${dx * .3}px), calc(-50% + ${dy * .3}px)) scale(1.15) rotate(${rot / 2}deg)`, offset: .25 },
+      { opacity: 0, transform: `translate(calc(-50% + ${dx}px), calc(-50% + ${dy}px)) scale(.9) rotate(${rot}deg)` }], { duration: dur, easing: "ease-out" }).onfinish = () => e.remove();
+  };
+
+  // eyes follow your mouse once he's awake and curious
+  const lookAt = (x, y) => {
+    const b = bot.getBoundingClientRect(), dx = x - (b.left + b.width / 2), dy = y - (b.top + b.height * .45), d = Math.hypot(dx, dy) || 1, m = Math.min(3.5, d / 40);
+    tracks.forEach((t) => t.setAttribute("transform", `translate(${(dx / d * m).toFixed(2)} ${(dy / d * m).toFixed(2)})`));
+  };
+  const onMove = (e) => { if (tracking) lookAt(e.clientX, e.clientY); };
+  addEventListener("pointermove", onMove);
+  // tickle him
+  bot.addEventListener("click", () => {
+    if (!alive || done) return;
+    jump.animate([{ transform: "none" }, { transform: "rotate(-9deg) scale(1.06,.94)", offset: .25 }, { transform: "rotate(8deg)", offset: .5 }, { transform: "rotate(-4deg)", offset: .75 }, { transform: "none" }], { duration: 460, composite: "add" });
+    fx(T("Hehe 😆", "Hehe 😆"), 60, -4, { dy: -45, size: .8 });
+  });
+
+  async function finish(fast) {
+    if (done) return; done = true;
+    remember();
+    tracking = false; removeEventListener("pointermove", onMove);
+    anims.forEach((a) => { try { a.finish(); } catch (e) {} });
+    tracks.forEach((t) => t.removeAttribute("transform"));
+    const target = $("#guideBot");
+    const g = $("#guide");
+    if (!fast && target) {
+      // spring off the crouch and fly into the guide's corner, leaving sparkles
+      const from = bot.getBoundingClientRect(), to = target.getBoundingClientRect();
+      const dx = to.left + to.width / 2 - (from.left + from.width / 2), dy = to.top + to.height / 2 - (from.top + from.height / 2);
+      say.style.opacity = 0;
+      blush.forEach((b) => (b.style.opacity = 0));
+      ov.animate([{ backgroundColor: getComputedStyle(ov).backgroundColor }, { backgroundColor: "transparent" }], { duration: 800, fill: "forwards" });
+      $$o(".born__skip").forEach((b) => (b.style.opacity = 0));
+      jump.animate([{ transform: "scale(1.1,.85)" }, { transform: "scale(.9,1.15)", offset: .25 }, { transform: "none", offset: .6 }, { transform: "none" }], { duration: 950, fill: "forwards" });
+      const trail = setInterval(() => fx("✦", 60, 58, { dy: 14, dur: 650, size: .55 }), 70);
+      await bot.animate([{ transform: "translate(0,0) scale(1) rotate(0)" }, { transform: `translate(${dx * .45}px, ${dy * .45 - 90}px) scale(.75) rotate(-14deg)`, offset: .5 },
+        { transform: `translate(${dx}px, ${dy}px) scale(${to.width / from.width}) rotate(0)` }], { duration: 950, easing: "cubic-bezier(.5,0,.3,1)", fill: "forwards" }).finished;
+      clearInterval(trail);
+    } else {
+      await ov.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 250, fill: "forwards" }).finished;
+    }
+    ov.remove();
+    document.body.classList.remove("is-being-born");
+    g?.classList.remove("hop"); void g?.offsetWidth; g?.classList.add("hop");
+    window.dispatchEvent(new Event("mmp:born"));
+  }
+  $o(".born__skip").addEventListener("click", () => finish(true));
+  ov.addEventListener("click", (e) => { if (e.target === ov) finish(true); });
+  addEventListener("keydown", function k(e) { if (e.key === "Escape") { removeEventListener("keydown", k); finish(true); } });
+
+  // smooth curved flight: keyframes sampled along a quadratic curve
+  const curve = (dx, dy, cx, cy, rot, s1, n = 14) => Array.from({ length: n + 1 }, (_, j) => {
+    const t = j / n, mt = 1 - t, x = 2 * mt * t * cx + t * t * dx, y = 2 * mt * t * cy + t * t * dy;
+    return { transform: `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px) rotate(${(rot * t).toFixed(1)}deg) scale(${(1 + (s1 - 1) * t).toFixed(3)})` };
+  });
+
+  (async () => { try {
+    // 1. the word drops in, letter by letter, with a bit of squash and stretch
+    spans.forEach((sp, i) => A(sp, [
+      { opacity: 0, transform: "translateY(-70px) scale(.8,1.3)", easing: "cubic-bezier(.55,0,1,.45)" },
+      { opacity: 1, transform: "translateY(0) scale(1.3,.7)", offset: .55, easing: "cubic-bezier(.2,.8,.4,1)" },
+      { opacity: 1, transform: "translateY(-10px) scale(.92,1.08)", offset: .78, easing: "ease-in-out" },
+      { opacity: 1, transform: "none" }], { duration: 560, delay: 55 * i, easing: "linear" }));
+    await W(55 * spans.length + 450);
+
+    // 2. something is alive in there: a heartbeat, then the o's open their eyes
+    A(word, [{ transform: "none" }, { transform: "scale(1.05)", offset: .14 }, { transform: "none", offset: .3 }, { transform: "scale(1.09)", offset: .45 }, { transform: "none", offset: .7 }, { transform: "none" }], { duration: 850, easing: "ease-out" });
+    [0, 360].forEach((d) => A($o(".born__ring"), [{ opacity: .5, transform: "scale(.2)" }, { opacity: 0, transform: "scale(1.6)" }], { duration: 900, delay: d, easing: "ease-out", fill: "none" }));
+    await W(650);
+    const ops = eyeIdx.map((i) => spans[i].querySelector(".born__op"));
+    ops.forEach((p, k) => A(p, [
+      { opacity: 0, transform: "none" }, { opacity: 1, transform: "none", offset: .1 },
+      { opacity: 1, transform: "translate(-.06em,0)", offset: .25 }, { opacity: 1, transform: "translate(-.06em,0)", offset: .38 },
+      { opacity: 1, transform: "translate(.06em,0)", offset: .5 }, { opacity: 1, transform: "translate(.06em,0)", offset: .62 },
+      { opacity: 1, transform: `translate(${k ? -.07 : .07}em,.01em)`, offset: .78 }, { opacity: 1, transform: `translate(${k ? -.07 : .07}em,.01em)` }], { duration: 1400, easing: "ease-in-out" }));
+    eyeIdx.forEach((i) => A(spans[i], [{ transform: "none" }, { transform: "scaleY(.12)", offset: .5 }, { transform: "none" }], { duration: 220, delay: 170, easing: "ease-in-out" }));
+    await W(1100);
+    // they spot each other: an excited hop, the rest of the word shivers
+    eyeIdx.forEach((i) => A(spans[i], [{ transform: "none" }, { transform: "translateY(-14px) scale(.95,1.08)", offset: .4 }, { transform: "translateY(0) scale(1.1,.9)", offset: .75 }, { transform: "none" }], { duration: 420, easing: "ease-in-out" }));
+    spans.forEach((sp, i) => { if (!eyeIdx.includes(i)) A(sp, [{ transform: "none" }, { transform: `rotate(${i % 2 ? 7 : -7}deg)`, offset: .25 }, { transform: `rotate(${i % 2 ? -5 : 5}deg)`, offset: .55 }, { transform: "none" }], { duration: 420, delay: 18 * i, easing: "ease-in-out" }); });
+    await W(560);
+
+    // 3. the morph: letters swirl along curves onto Proto's outline, the o's arc up into his eyes
+    bot.style.opacity = 1;
+    const bb = bot.getBoundingClientRect(), u = bb.width / 120, P = (vx, vy) => [bb.left + vx * u, bb.top + vy * u];
+    const dest = { 0: [24, 86], 1: [22, 56], 2: [27, 28], 3: [46, 15], 4: [72, 14], 5: [98, 17], 6: [110, 28], 7: [106, 68], 9: [62, 92] };
+    let n = 0;
+    spans.forEach((sp, i) => {
+      const r = sp.getBoundingClientRect(), e = eyeIdx.indexOf(i);
+      if (e >= 0) {
+        const ox = r.left + r.width / 2, oy = r.top + r.height * .62, [ex, ey] = P(e ? 74 : 46, 50);
+        const dx = ex - ox, dy = ey - oy, sc = 20 * u / (r.height * .55);
+        const kf = curve(dx, dy, dx * .35, dy * .35 - 150, e ? 360 : -360, sc), end = kf[kf.length - 1].transform;
+        A(sp, kf, { duration: 1150, delay: 120, easing: "cubic-bezier(.45,0,.25,1)" });
+        A(sp.querySelector(".born__op"), [{ opacity: 1 }, { opacity: 0 }], { duration: 300, delay: 450, easing: "ease-out" });
+        // they close like a sleepy newborn's eyes, then hand over to the real ones
+        A(sp, [{ transform: end, opacity: 1 }, { transform: `${end} scaleY(.12)`, opacity: 1, offset: .6 }, { transform: `${end} scaleY(.12)`, opacity: 0 }], { duration: 480, delay: 1350, easing: "ease-in-out" });
+      } else {
+        const ox = r.left + r.width / 2, oy = r.top + r.height * .85, [tx, ty] = P(...dest[i]);
+        const dx = tx - ox, dy = ty - oy, k = n++, spin = (k % 2 ? 1 : -1) * (220 + k * 25);
+        const kf = curve(dx, dy, dx * .5 + (k % 2 ? 40 : -40), dy * .5 - 70 - Math.abs(dx) * .15, spin, .42), end = kf[kf.length - 1].transform;
+        A(sp, kf, { duration: 950, delay: 50 * k, easing: "cubic-bezier(.55,0,.3,1)" });
+        A(sp, [{ transform: end, opacity: 1 }, { transform: end.replace(/scale\([^)]*\)$/, "scale(.6)"), opacity: 1, offset: .3 }, { transform: end.replace(/scale\([^)]*\)$/, "scale(0)"), opacity: 0 }],
+          { duration: 420, delay: 50 * k + 1050, easing: "ease-in" });
+      }
+    });
+    // the outline draws itself between the letters, then he fills in, folds out his top and side, grows arms
+    let len = 280; try { len = front.getTotalLength() || len; } catch (e) {}
+    front.style.strokeDasharray = len; front.style.strokeDashoffset = len;
+    A(front, [{ strokeDashoffset: len }, { strokeDashoffset: 0 }], { duration: 800, delay: 550, easing: "ease-in-out" });
+    A(front, [{ fillOpacity: 0 }, { fillOpacity: 1 }], { duration: 420, delay: 1250, easing: "ease-out" });
+    A(front, [{ strokeOpacity: 1 }, { strokeOpacity: 0 }], { duration: 400, delay: 1750, easing: "ease-out" });
+    A(shadow, [{ opacity: 0, transform: "scaleX(.2)" }, { opacity: 1, transform: "none" }], { duration: 500, delay: 1100, easing: "ease-out" });
+    A($o(".born__top"), [{ transform: "scaleY(0)" }, { transform: "scaleY(1.15)", offset: .7 }, { transform: "none" }], { duration: 380, delay: 1350 });
+    A($o(".born__side"), [{ transform: "scaleX(0)" }, { transform: "scaleX(1.15)", offset: .7 }, { transform: "none" }], { duration: 380, delay: 1450 });
+    show($o(".born__bot .proto__lines"), true, 300, 1600);
+    show(shuts, true, 220, 1650);
+    AA($$o(".born__arm"), [{ transform: "scale(0)" }, { transform: "scale(1.2)", offset: .7 }, { transform: "none" }], { duration: 400, delay: 1750 });
+    A(jump, [{ transform: "none" }, { transform: "scale(1.08,.9)", offset: .3 }, { transform: "scale(.96,1.05)", offset: .65 }, { transform: "none" }], { duration: 450, delay: 1900, easing: "ease-in-out" });
+    await W(2300);
+
+    // 4. fast asleep, snoring softly
+    A(mouthO, [{ opacity: 0, transform: "scale(.4)" }, { opacity: 1, transform: "scale(.6)", offset: .15 }, { opacity: 1, transform: "scale(1)", offset: .55 }, { opacity: 1, transform: "scale(.6)" }], { duration: 1200, easing: "ease-in-out" });
+    A(jump, [{ transform: "none" }, { transform: "scale(1.02,1.04)", offset: .55 }, { transform: "none" }], { duration: 1200, easing: "ease-in-out" });
+    [["z", 0, .75], ["z", 330, 1], ["Z", 660, 1.3]].forEach(([z, d, s]) => later(d, () => fx(z, 98, 16, { dx: 26, dy: -60, rot: 15, dur: 1300, size: s })));
+    await W(1250);
+
+    // 5. one eye peeks first… then both flutter open
+    show(mouthO, false, 200);
+    A(balls[0], [{ opacity: 1, transform: "scaleY(.1)" }, { opacity: 1, transform: "scaleY(.55)", offset: .25 }, { opacity: 1, transform: "scaleY(.55)", offset: .75 }, { opacity: 1, transform: "scaleY(.1)" }], { duration: 850, easing: "ease-in-out" });
+    A(shuts[0], [{ opacity: 1 }, { opacity: 0, offset: .2 }, { opacity: 0, offset: .8 }, { opacity: 1 }], { duration: 850 });
+    A(looks[0], [{ transform: "none" }, { transform: "translate(-3px,0)", offset: .35 }, { transform: "translate(3px,0)", offset: .6 }, { transform: "none" }], { duration: 850, easing: "ease-in-out" });
+    await W(900);
+    alive = true;
+    AA(balls, [{ opacity: 1, transform: "scaleY(.1)" }, { opacity: 1, transform: "scaleY(.7)", offset: .3 }, { opacity: 1, transform: "scaleY(.25)", offset: .5 }, { opacity: 1, transform: "none" }], { duration: 650, easing: "ease-out" });
+    show(shuts, false, 150);
+    await W(700);
+
+    // 6. a huge yawn and a stretch (with a tiny tear)
+    talk("Uaaaah… 🥱", "Yaaawn… 🥱");
+    AA(balls, [{ transform: "none" }, { transform: "scaleY(.12)", offset: .2 }, { transform: "scaleY(.12)", offset: .8 }, { transform: "none" }], { duration: 1400, easing: "ease-in-out" });
+    AA(shuts, [{ opacity: 0 }, { opacity: 1, offset: .2 }, { opacity: 1, offset: .8 }, { opacity: 0 }], { duration: 1400 });
+    AA(brows, [{ opacity: 0, transform: "none" }, { opacity: 1, transform: "translateY(-3px)", offset: .3 }, { opacity: 1, transform: "translateY(-3px)", offset: .75 }, { opacity: 0, transform: "none" }], { duration: 1400, easing: "ease-in-out" });
+    A(yawn, [{ transform: "scale(0)", opacity: 1 }, { transform: "scale(1.3,1.5)", opacity: 1, offset: .5 }, { transform: "scale(1.15,1.3)", opacity: 1, offset: .8 }, { transform: "scale(0)", opacity: 0 }], { duration: 1400, easing: "ease-in-out" });
+    A(armL, [{ transform: "rotate(0)" }, { transform: "rotate(30deg)", offset: .5 }, { transform: "rotate(22deg)", offset: .8 }, { transform: "rotate(0)" }], { duration: 1400, easing: "ease-in-out" });
+    A(armR, [{ transform: "rotate(0)" }, { transform: "rotate(-30deg)", offset: .5 }, { transform: "rotate(-22deg)", offset: .8 }, { transform: "rotate(0)" }], { duration: 1400, easing: "ease-in-out" });
+    A(jump, [{ transform: "none" }, { transform: "scale(.95,1.1)", offset: .45 }, { transform: "scale(.97,1.08)", offset: .72 }, { transform: "scale(1.06,.93)", offset: .88 }, { transform: "none" }], { duration: 1400, easing: "ease-in-out" });
+    later(1000, () => fx("💧", 84, 46, { dx: 6, dy: 32, dur: 900, size: .45 }));
+    await W(1450);
+    // shakes off the sleep
+    A(jump, [{ transform: "none" }, { transform: "rotate(-6deg)", offset: .2 }, { transform: "rotate(6deg)", offset: .45 }, { transform: "rotate(-4deg)", offset: .7 }, { transform: "none" }], { duration: 420, easing: "ease-in-out" });
+    await W(450);
+
+    // 7. surprise! the world exists
+    talk("Arre?! 😮", "Whoa?! 😮");
+    AA(balls, [{ transform: "none" }, { transform: "scale(1.3)", offset: .4 }, { transform: "scale(1.18)" }], { duration: 300, easing: "ease-out" });
+    AA(brows, [{ opacity: 0, transform: "translateY(3px)" }, { opacity: 1, transform: "translateY(-5px)" }], { duration: 250 });
+    A(mouthO, [{ opacity: 0, transform: "scale(.3)" }, { opacity: 1, transform: "scale(1.1)" }], { duration: 260 });
+    A(jump, [{ transform: "none" }, { transform: "translateY(-16px) scale(.95,1.06)", offset: .4 }, { transform: "translateY(0) scale(1.05,.95)", offset: .8 }, { transform: "none" }], { duration: 450, easing: "ease-in-out" });
+    shadow.animate([{ transform: "none" }, { transform: "scale(.7)", offset: .4 }, { transform: "none", offset: .8 }], { duration: 450 });
+    fx("!", 60, -6, { dy: -30, dur: 900, size: 1.6 });
+    await W(800);
+
+    // 8. curious: looks around (and follows your mouse from now on)
+    tracking = true;
+    talk("Ye kya jagah hai? 👀", "Where am I? 👀");
+    AA(balls, [{ transform: "scale(1.18)" }, { transform: "none" }], { duration: 300, easing: "ease-out" });
+    AA(brows, (k) => [{ transform: "translateY(-5px)" }, { transform: k ? "translateY(-1px) rotate(9deg)" : "translateY(-6px) rotate(-10deg)" }], { duration: 300 });
+    A(mouthO, [{ transform: "scale(1.1)" }, { transform: "scale(.6)" }], { duration: 300 });
+    AA(looks, [{ transform: "none" }, { transform: "translate(-4px,-1px)", offset: .2 }, { transform: "translate(-4px,-1px)", offset: .45 }, { transform: "translate(4px,-1px)", offset: .65 }, { transform: "translate(4px,-1px)", offset: .85 }, { transform: "none" }], { duration: 1400, easing: "ease-in-out" });
+    A(jump, [{ transform: "none" }, { transform: "rotate(-7deg)", offset: .2 }, { transform: "rotate(-7deg)", offset: .45 }, { transform: "rotate(7deg)", offset: .65 }, { transform: "rotate(7deg)", offset: .85 }, { transform: "none" }], { duration: 1400, easing: "ease-in-out" });
+    later(250, () => fx("?", 18, 6, { dx: -20, dy: -40, rot: -20 }));
+    later(950, () => fx("?", 104, 6, { dx: 20, dy: -40, rot: 20 }));
+    await W(1450);
+
+    // 9. …and spots you. Shy, blushing, happy.
+    talk("Arre, aap! 🥰", "Oh, hi you! 🥰");
+    AA(balls, [{ transform: "none" }, { transform: "scaleY(.1)" }], { duration: 200, easing: "ease-in" });
+    show(happys, true, 200, 120);
+    show(blush, true, 400);
+    show(brows, false, 300);
+    show(mouthO, false, 150);
+    show(smile, true, 250, 100);
+    A(jump, [{ transform: "none" }, { transform: "rotate(-4deg) translateX(-3px)", offset: .25 }, { transform: "rotate(4deg) translateX(3px)", offset: .55 }, { transform: "rotate(-2deg)", offset: .8 }, { transform: "none" }], { duration: 800, easing: "ease-in-out" });
+    fx("♥", 24, 12, { dx: -30, dy: -60, rot: -20, size: 1.1, cls: "born__fx--heart" });
+    later(260, () => fx("♥", 98, 8, { dx: 30, dy: -55, rot: 20, size: .8, cls: "born__fx--heart" }));
+    await W(950);
+
+    // 10. a big wave hello, with a grin and a happy hop
+    talk("Namaste! Main Proto 👋", "Hi! I'm Proto 👋");
+    show(happys, false, 150);
+    AA(balls, [{ transform: "scaleY(.1)" }, { transform: "scale(1.08)", offset: .6 }, { transform: "none" }], { duration: 260 });
+    show(smile, false, 120);
+    A(grin, [{ opacity: 0, transform: "scaleY(.3)" }, { opacity: 1, transform: "none" }], { duration: 250 });
+    A(armR, [{ transform: "rotate(0)" }, { transform: "rotate(35deg)", offset: .18 }, { transform: "rotate(-8deg)", offset: .34 }, { transform: "rotate(35deg)", offset: .5 }, { transform: "rotate(-8deg)", offset: .66 }, { transform: "rotate(35deg)", offset: .82 }, { transform: "rotate(0)" }], { duration: 1300, easing: "ease-in-out" });
+    A(jump, [{ transform: "none" }, { transform: "scale(1.06,.92)", offset: .1 }, { transform: "translateY(-26px) scale(.94,1.07)", offset: .28 }, { transform: "translateY(0) scale(1.07,.92)", offset: .45 }, { transform: "none", offset: .56 }, { transform: "none" }], { duration: 1300, easing: "ease-in-out" });
+    shadow.animate([{ transform: "none" }, { transform: "none", offset: .1 }, { transform: "scale(.55)", offset: .28 }, { transform: "none", offset: .45 }], { duration: 1300 });
+    [[10, 20, -40, -30], [110, 30, 40, -30], [60, -10, 0, -50]].forEach(([x, y, dx, dy], j) => later(350 + j * 140, () => fx("✦", x, y, { dx, dy, size: .9, dur: 900 })));
+    await W(1350);
+
+    // 11. off to work: crouch, then fly to his corner (finish)
+    talk("Chalo, ghumata hoon! ✨", "Come, I'll show you around! ✨");
+    A(grin, [{ opacity: 1 }, { opacity: 0 }], { duration: 150 });
+    show(smile, true, 150);
+    A(jump, [{ transform: "none" }, { transform: "scale(1.1,.85)" }], { duration: 300, delay: 350, easing: "ease-in" });
+    await W(700);
+    finish(false);
+  } catch (e) { /* skipped */ } })();
+  return true;
+}
+
 /* ---------- Reveal sections on scroll ---------- */
 function initReveal() {
-  const items = $$(".section__head, .adda__head, .makers__copy, .hero__copy, .contact__info, .fixer__copy, .tips__copy, .review__grid, .card, .step, .mat, .tile, .faq__list details, .why__list li");
+  const items = $$(".play__title, .section__head, .adda__head, .makers__copy, .hero__copy, .contact__info, .fixer__copy, .tips__copy, .review__grid, .card, .step, .mat, .tile, .faq__list details, .why__list li");
   if (!("IntersectionObserver" in window)) return;
   items.forEach((el) => el.classList.add("reveal"));
   const io = new IntersectionObserver((entries) => {
@@ -1316,7 +2433,11 @@ function initReveal() {
 
 document.addEventListener("DOMContentLoaded", () => {
   applyConfig();
+  loadPricing();     // last known prices first (if any), so the first paint is already right
+  renderPricing();
+  initAnalytics();
   initLang();
+  initBirth();
   initThemer();
   initProgress();
   initDoodles();
@@ -1324,6 +2445,13 @@ document.addEventListener("DOMContentLoaded", () => {
   initPrinter();
   initQuote();
   initContact();
+  initPriceFloat();
+  initCareers();
+  initGallery();
+  initNewsletter();
+  initTrack();
+  flushOutbox();
+  initScreens();
   initUses();
   initExamples();
   initCompare();

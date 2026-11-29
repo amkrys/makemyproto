@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""Adds (or refreshes) the share-preview and search tags in every page's <head>:
+canonical link, Open Graph (WhatsApp, Facebook, LinkedIn, Instagram DMs) and Twitter/X card.
+The home and contact pages also get the business details Google reads (LocalBusiness structured data).
+Also writes sitemap.xml and robots.txt, so Google finds every page.
+Title and description come from the page's own <title> and meta description.
+WhatsApp, Facebook and LinkedIn get the small square assets/og/thumb.png (compact preview);
+X gets the wide assets/og/<page>.png (or index.png).
+
+    python3 tools/seo.py           # update all pages
+    python3 tools/seo.py --check   # fail if any page is out of date (used in CI)
+"""
+import json, pathlib, re, sys
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+SITE = "https://makemeproto.com/"
+START, END = "<!-- @seo -->", "<!-- @end-seo -->"
+SKIP = {"404.html"}
+NO_INDEX = {"404.html", "product.html"}   # product.html only works with a product in the address
+
+# What Google shows about the business. Keep it the same as the Google Business Profile.
+BUSINESS = {
+    "@context": "https://schema.org",
+    "@type": "LocalBusiness",
+    "@id": SITE + "#business",
+    "name": "MakeMeProto",
+    "description": "3D design and 3D printing in Ahmedabad: prototypes, replacement parts, custom gifts, student projects and ready-made prints, delivered across India.",
+    "url": SITE,
+    "logo": SITE + "assets/brand/makemeproto-icon-4k.png",
+    "image": SITE + "assets/og/index.png",
+    "telephone": "+91-84870-72210",
+    "email": "contact@makemeproto.com",
+    "address": {"@type": "PostalAddress", "addressLocality": "Ahmedabad", "addressRegion": "Gujarat", "addressCountry": "IN"},
+    "areaServed": [{"@type": "City", "name": "Ahmedabad"}, {"@type": "Country", "name": "India"}],
+    "priceRange": "₹300+",
+    "sameAs": ["https://instagram.com/makemeproto", "https://www.linkedin.com/company/makemeproto"],
+    "knowsAbout": ["3D printing", "3D modeling", "CAD design", "Rapid prototyping", "PLA", "PETG", "ABS", "TPU"],
+}
+LD_PAGES = {"index", "contact"}
+
+
+def block(page, html):
+    title = re.search(r"<title>(.*?)</title>", html, re.S).group(1).strip()
+    desc = re.search(r'<meta name="description" content="([^"]*)">', html).group(1)
+    key = page.stem
+    url = SITE + ("" if key == "index" else page.name)
+    img = key if (ROOT / "assets/og" / f"{key}.png").exists() else "index"
+    return "\n".join([
+        START,
+        f'  <link rel="canonical" href="{url}">',
+        '  <meta property="og:type" content="website">',
+        '  <meta property="og:site_name" content="MakeMeProto">',
+        '  <meta property="og:locale" content="en_IN">',
+        f'  <meta property="og:title" content="{title}">',
+        f'  <meta property="og:description" content="{desc}">',
+        f'  <meta property="og:url" content="{url}">',
+        f'  <meta property="og:image" content="{SITE}assets/og/thumb.png">',
+        '  <meta property="og:image:width" content="256">',
+        '  <meta property="og:image:height" content="256">',
+        '  <meta property="og:image:alt" content="MakeMeProto">',
+        '  <meta name="twitter:card" content="summary_large_image">',
+        f'  <meta name="twitter:image" content="{SITE}assets/og/{img}.png">',
+        '  <meta name="theme-color" content="#FF5A1F">',
+    ] + ([f'  <script type="application/ld+json">{json.dumps(BUSINESS, ensure_ascii=False)}</script>'] if key in LD_PAGES else []) + [
+        "  " + END,
+    ])
+
+
+def site_files():
+    """sitemap.xml and robots.txt, made from the pages that exist."""
+    pages = [p for p in sorted(ROOT.glob("*.html")) if p.name not in NO_INDEX]
+    pages.sort(key=lambda p: (p.stem != "index", p.stem))
+    urls = "\n".join(f"  <url><loc>{SITE + ('' if p.stem == 'index' else p.name)}</loc></url>" for p in pages)
+    sitemap = f'<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n{urls}\n</urlset>\n'
+    robots = f"User-agent: *\nAllow: /\nDisallow: /backend/\n\nSitemap: {SITE}sitemap.xml\n"
+    return {"sitemap.xml": sitemap, "robots.txt": robots}
+
+
+def main():
+    check = "--check" in sys.argv
+    stale = []
+    for page in sorted(ROOT.glob("*.html")):
+        if page.name in SKIP:
+            continue
+        html = page.read_text()
+        new_block = block(page, html)
+        if START in html:
+            new = re.sub(re.escape(START) + r".*?" + re.escape(END), new_block, html, flags=re.S)
+        else:
+            new = re.sub(r'(<meta name="description" content="[^"]*">)', r"\1\n  " + new_block.replace("\\", "\\\\"), html, count=1)
+        if new != html:
+            stale.append(page.name)
+            if not check:
+                page.write_text(new)
+    for name, text in site_files().items():
+        f = ROOT / name
+        if not f.exists() or f.read_text() != text:
+            stale.append(name)
+            if not check:
+                f.write_text(text)
+    if check and stale:
+        print("Share tags out of date in:", ", ".join(stale), "\nRun: python3 tools/seo.py")
+        sys.exit(1)
+    print(("Checked" if check else "Updated"), "share tags", "" if check else f"({len(stale)} pages changed)")
+
+
+if __name__ == "__main__":
+    main()
