@@ -1247,7 +1247,11 @@ function initGallery() {
   const grid = $("#mediaGrid");
   const vlogList = $("#vlogList");
   const sortMedia = (arr) => arr.slice().sort((a, b) => (a.soon === b.soon ? String(b.date).localeCompare(String(a.date)) : a.soon ? 1 : -1));
-  let list = sortMedia(window.MEDIA || []);
+  // Everything on the live Gallery comes from the Ops app (Post media). The list in js/media-data.js is only
+  // sample content for test sites (?sample=1), so the design can be checked before real posts exist.
+  const SAMPLE = /\.github\.io$|^localhost$|^127\./.test(location.hostname) && /[?&]sample=1\b/.test(location.search);
+  let list = SAMPLE ? sortMedia(window.MEDIA || []) : [];
+  let loading = !SAMPLE && !!CONFIG.forms?.endpoint;
   if (!grid && !vlogList) return;
   let filter = "all", shown = [];
   const box = $("#mediaBox"), stage = $("#mboxStage");
@@ -1269,7 +1273,8 @@ function initGallery() {
     if (grid) {
       shown = list.filter((m) => filter === "all" || m.type === filter);
       grid.innerHTML = shown.length ? shown.map(card).join("")
-        : `<p class="mgrid__empty">${T("Yahan abhi kuch nahi hai. Jaldi aayega! 🎬", "Nothing here yet. Coming soon! 🎬")}</p>`;
+        : loading ? `<p class="mgrid__empty">${T("Load ho raha hai…", "Loading…")}</p>`
+        : `<p class="mgrid__empty">${T("Yahan abhi kuch nahi hai. Jaldi aayega! 🎬", "Nothing here yet. Coming soon! 🎬")} <a href="https://instagram.com/makemeproto" target="_blank" rel="noopener">${T("Tab tak Instagram pe dekho →", "Meanwhile, see us on Instagram →")}</a></p>`;
       $$("#mediaFilter .mfilter__btn").forEach((b) => {
         const n = b.dataset.filter === "all" ? list.length : list.filter((m) => m.type === b.dataset.filter).length;
         $("b", b).textContent = n;
@@ -1375,19 +1380,17 @@ function initGallery() {
   const opened = openFromHash();
 
   // posts published from the MakeMeProto Ops app (photos and videos kept in Google Drive)
-  if (CONFIG.forms?.endpoint) {
+  if (!SAMPLE && CONFIG.forms?.endpoint) {
     fetch(CONFIG.forms.endpoint, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify({ form: "gallery" }) })
       .then((r) => r.json())
       .then((res) => {
         const items = (res && res.ok && Array.isArray(res.items) ? res.items : []).filter((m) => m && m.title && MEDIA_TYPES[m.type]);
-        if (!items.length) return;
-        const ids = new Set(items.map((m) => m.id));
-        // once real posts exist, the placeholder samples step aside
-        list = sortMedia(items.concat((window.MEDIA || []).filter((m) => !m.sample && !ids.has(m.id))));
+        list = sortMedia(items);
+        loading = false;
         render();
         if (!opened) openFromHash();
       })
-      .catch(() => { /* offline or blocked: the built-in list still shows */ });
+      .catch(() => { loading = false; render(); });
   }
 }
 
