@@ -5,7 +5,8 @@
    ========================================================= */
 window.MEDIA = [
   {
-    sample: true, type: "bts", title: "Humara logo zinda ho gaya ✨", titleEn: "Our logo comes to life ✨",
+    // builtIn: shown on the live site only until the backend that manages it from the app is deployed
+    id: "M-LOGOREEL", builtIn: true, sample: true, type: "bts", title: "Humara logo zinda ho gaya ✨", titleEn: "Our logo comes to life ✨",
     date: "2026-11-20", duration: "0:04", video: "assets/brand/makemeproto-logo-animated-4k.mp4", emoji: "✨",
     caption: "Nozzle se nikla filament, aur ban gaya makemeproto. Humara naya animated logo.",
     captionEn: "Filament out of the nozzle, and makemeproto is born. Our new animated logo.",
