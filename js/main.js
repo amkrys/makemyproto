@@ -15,7 +15,7 @@ const CONFIG = {
   city: "Ahmedabad",
   cityFull: "Ahmedabad, Gujarat",
   instagram: "makemeproto",          // handle without @
-  community: "https://chat.whatsapp.com/D55pQNBsJBY4H8kOEmGliL",                     // WhatsApp community / group invite link (leave "" to use a WhatsApp message instead)
+  community: "https://chat.whatsapp.com/B8mMWGawUccGTI1NfGah29",                     // the 3D Adda WhatsApp community invite link (leave "" to use a WhatsApp message instead)
   maxFileMb: 500,                    // biggest STL the quote calculator will read
 
   // Visitor stats: Cloudflare Web Analytics (free, no cookies). Paste the token from
