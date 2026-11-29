@@ -2538,3 +2538,10 @@ body[data-page="product"] .price-float, body[data-page="shop"] .price-float { di
   .shop__cats { margin-bottom: 10px; }
   .shop__status { margin-bottom: 8px; }
 }
+
+/* home: real product photos in the first-screen snaps */
+.snap--product .tile__art { background: var(--paper-2); }
+.snap--product .tile__art::before { display: none; }
+.snap--product .tile__art img { position: relative; width: 100%; height: 100%; object-fit: cover; display: block; transition: transform .4s; }
+.snap--product:hover .tile__art img { transform: scale(1.05); }
+.snap--product .snap__cap b { max-width: 70%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
