@@ -1710,41 +1710,49 @@ function initCompare() {
 
 /* ---------- 3D Adda: community help ---------- */
 /* ---------- home: the photos in the first screen are real products from the Shop ----------
-   Favourites first, then the most ordered, each from a different category when possible. Shows the
-   saved list at once (the Shop page keeps it), then the latest. If nothing loads, the drawings stay. */
+   A random pick on every visit, from products that have a photo, each from a different category
+   when possible. Shows the saved list at once (the Shop page keeps it), then checks the latest:
+   the pick only changes if one of the products was removed. If nothing loads, the drawings stay. */
 function initHeroProducts() {
   const snaps = $$(".intro__snaps .snap");
   if (!snaps.length) return;
   const KEY = "mmp-shop";
+  const shuffle = (a) => { for (let i = a.length - 1; i > 0; i--) { const k = Math.floor(Math.random() * (i + 1)); [a[i], a[k]] = [a[k], a[i]]; } return a; };
   const pick = (list) => {
-    const withPhoto = list.filter((p) => p.thumbs && p.thumbs.length);
-    const ranked = withPhoto.slice().sort((a, b) => (b.featured ? 1 : 0) - (a.featured ? 1 : 0) || (b.orders || 0) - (a.orders || 0));
+    const pool = shuffle(list.filter((p) => p.thumbs && p.thumbs.length));
     const out = [], cats = new Set();
-    ranked.forEach((p) => { if (out.length < snaps.length && !cats.has(p.category)) { out.push(p); cats.add(p.category); } });
-    ranked.forEach((p) => { if (out.length < snaps.length && !out.includes(p)) out.push(p); });
+    pool.forEach((p) => { if (out.length < snaps.length && !cats.has(p.category)) { out.push(p); cats.add(p.category); } });
+    pool.forEach((p) => { if (out.length < snaps.length && !out.includes(p)) out.push(p); });
     return out;
   };
-  const show = (list) => {
-    const chosen = pick(list || []);
-    if (chosen.length < snaps.length) return;   // not enough photos yet: keep the drawings
-    chosen.forEach((p, i) => {
-      const a = snaps[i], art = $(".tile__art", a), cap = $(".snap__cap", a);
-      a.href = `product.html?id=${encodeURIComponent(p.id)}&n=${encodeURIComponent(p.slug || "")}`;
-      a.classList.add("snap--product");
-      art.innerHTML = `<img src="${escHtml(p.thumbs[0])}" alt="${escHtml(p.title)}" decoding="async" fetchpriority="${i ? "auto" : "high"}">`;
-      const price = inr(p.price) + (p.options && p.options.length ? "+" : "");
-      cap.innerHTML = `<b>${escHtml(p.title)}</b><i class="mono">${price}</i>`;
-    });
+  let chosen = [];
+  const render = () => chosen.forEach((p, i) => {
+    const a = snaps[i], art = $(".tile__art", a), cap = $(".snap__cap", a);
+    a.href = `product.html?id=${encodeURIComponent(p.id)}&n=${encodeURIComponent(p.slug || "")}`;
+    a.classList.add("snap--product");
+    art.innerHTML = `<img src="${escHtml(p.thumbs[0])}" alt="${escHtml(p.title)}" decoding="async" fetchpriority="${i ? "auto" : "high"}">`;
+    cap.innerHTML = `<b>${escHtml(p.title)}</b><i class="mono">${inr(p.price)}${p.options && p.options.length ? "+" : ""}</i>`;
+  });
+  const show = (list, fresh) => {
+    // keep what's on screen while those products still exist (no swapping as the page loads)
+    const ids = new Set((list || []).filter((p) => p.thumbs && p.thumbs.length).map((p) => p.id));
+    if (fresh && chosen.length && chosen.every((p) => ids.has(p.id))) {
+      chosen = chosen.map((p) => list.find((x) => x.id === p.id));   // latest name, price and photo
+      return render();
+    }
+    const next = pick(list || []);
+    if (next.length < snaps.length) return;   // not enough photos yet: keep the drawings
+    chosen = next;
+    render();
   };
-  let shown = "";
-  try { const c = JSON.parse(localStorage.getItem(KEY) || "null"); if (c && c.d && Array.isArray(c.d.products)) { show(c.d.products); shown = JSON.stringify(c.d.products); } } catch (e) { /* no storage */ }
+  try { const c = JSON.parse(localStorage.getItem(KEY) || "null"); if (c && c.d && Array.isArray(c.d.products)) show(c.d.products, false); } catch (e) { /* no storage */ }
   if (!(CONFIG.forms && CONFIG.forms.endpoint)) return;
   fetch(CONFIG.forms.endpoint, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify({ form: "products" }) })
     .then((r) => r.json())
     .then((d) => {
       if (!d || !d.ok || !Array.isArray(d.products)) return;
       try { localStorage.setItem(KEY, JSON.stringify({ t: Date.now(), d })); } catch (e) { /* no storage */ }
-      if (JSON.stringify(d.products) !== shown) show(d.products);
+      show(d.products, true);
     })
     .catch(() => {});
 }
