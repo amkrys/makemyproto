@@ -888,14 +888,16 @@ function checkExpense(d) {
   if (!(amount > 0 && amount < 10000000)) return { ok: false, error: "amount", message: "Enter an amount above ₹0." };
   if (!/^\d{4}-\d{2}-\d{2}$/.test(String(d.date || ""))) return { ok: false, error: "date", message: "Pick a date." };
   const settle = String(d.category) === SETTLE_CATEGORY;
-  if (!settle && EXPENSE_CATEGORIES.indexOf(String(d.category)) < 0) return { ok: false, error: "category", message: "Pick a category." };
+  // one from the list, or the team's own (e.g. "Electricity"); "Settle up" is kept for settling balances
+  const category = settle ? SETTLE_CATEGORY : clean(d.category, 40);
+  if (!category) return { ok: false, error: "category", message: "Pick a category." };
   if (d.method && PAY_METHODS.indexOf(String(d.method)) < 0) return { ok: false, error: "method", message: "Pick a payment method." };
   const paidBy = clean(d.paidBy, 40);
   const sp = checkSplit(d.split);
   if (!sp.ok) return sp;
   if (settle && (!paidBy || sp.parts.length !== 1 || sp.parts[0].name === paidBy))
     return { ok: false, error: "split", message: "Pick who paid and who received the money." };
-  return { ok: true, amount: amount, paidBy: paidBy, split: sp.text };
+  return { ok: true, amount: amount, paidBy: paidBy, split: sp.text, category: category };
 }
 // pure: "Krishna:50|Deepak:50" (percent each). Empty means split equally between the founders.
 function checkSplit(v) {
@@ -911,7 +913,7 @@ function adminAddExpense_(ss, d, who) {
   const c = checkExpense(d);
   if (!c.ok) return c;
   const sh = ss.getSheetByName(ADMIN_TAB_TITLES.expenses), id = shortId_("E");
-  sh.appendRow([id, String(d.date), c.amount, String(d.category), cell(c.paidBy || who.name), String(d.method || ""), cell(clean(d.note, 200)), who.email, stamp_(), cell(c.split)]);
+  sh.appendRow([id, String(d.date), c.amount, cell(c.category), cell(c.paidBy || who.name), String(d.method || ""), cell(clean(d.note, 200)), who.email, stamp_(), cell(c.split)]);
   sh.getRange(sh.getLastRow(), 2).setNumberFormat("dd MMM yyyy");
   return { ok: true, id: id };
 }
@@ -920,7 +922,7 @@ function adminUpdateExpense_(ss, d, who) {
   if (!c.ok) return c;
   const sh = ss.getSheetByName(ADMIN_TAB_TITLES.expenses), row = d.id ? findRow_(sh, 1, d.id) : 0;
   if (!row) return { ok: false, error: "notfound", message: "That expense wasn't found. It may have been deleted." };
-  sh.getRange(row, 2, 1, 6).setValues([[String(d.date), c.amount, String(d.category), cell(c.paidBy || who.name), String(d.method || ""), cell(clean(d.note, 200))]]);
+  sh.getRange(row, 2, 1, 6).setValues([[String(d.date), c.amount, cell(c.category), cell(c.paidBy || who.name), String(d.method || ""), cell(clean(d.note, 200))]]);
   sh.getRange(row, 2).setNumberFormat("dd MMM yyyy");
   sh.getRange(row, 10).setValue(cell(c.split));
   return { ok: true, id: String(d.id) };
