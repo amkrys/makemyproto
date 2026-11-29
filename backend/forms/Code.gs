@@ -46,7 +46,7 @@ const TABS = {
   careers: ["Received", "Reference", "Status", "Position", "Applicant name", "Phone number", "Email address", "City", "Portfolio link", "Cover note", "Attachments", "Submitted from"],
   newsletter: ["Subscribed", "Reference", "Status", "Email address", "First name", "Interests", "Language", "Submitted from", "Unsubscribe key"],
 };
-const HEADER_VERSION = "9";
+const HEADER_VERSION = "10";
 
 /* Order stages the customer sees on the Track order page. Pick one from the Status dropdown in the Quotes tab. */
 const ORDER_STATUSES = ["New", "Quote sent", "Confirmed", "Printing", "Ready", "Shipped", "Delivered", "On hold", "Cancelled"];   // bump when the headers above change; the sheet is updated on the next entry
@@ -448,7 +448,7 @@ const ADMIN_TABS = {
   documents: ["Number", "Type", "Date", "Order ref", "Customer", "Phone", "Items", "Subtotal (₹)", "Discount (₹)", "GST (₹)", "Total (₹)", "Created by", "Created at"],
   tasks:     ["ID", "Task", "Assigned to", "Due", "Status", "Order ref", "Note", "Created by", "Created at", "Done at"],
   jobs:      ["ID", "Job", "Order ref", "Printer", "Spool ID", "Filament (g)", "Print time (h)", "Status", "Position", "Started", "Finished", "Note", "Updated by"],
-  media:     ["ID", "Date", "Type", "Title", "Caption", "File ID", "Kind", "On website", "Instagram", "LinkedIn", "Added by", "Added at"],
+  media:     ["ID", "Date", "Type", "Title", "Caption", "File ID", "Kind", "On website", "Instagram", "LinkedIn", "Added by", "Added at", "Pinned"],
   supplies:  ["ID", "Item", "Unit", "Quantity", "Low stock at", "Cost per unit (₹)", "Note", "Updated", "Updated by", "Used per order"],
   printlog:  ["ID", "Date", "Printer", "Type", "Note", "Cost (₹)", "Added by", "Added at"],
   products:  ["ID", "Title", "Category", "Description", "Price (₹)", "Was (₹)", "Materials", "Colours", "Options", "Photos", "Featured", "On website",
@@ -626,7 +626,7 @@ function adminAction_(ss, action, d, who) {
     case "jobStatus": return adminJobStatus_(ss, d, who);
     case "moveJob": return adminMoveJob_(ss, d);
     case "deleteJob": return adminDeleteById_(ss, ADMIN_TAB_TITLES.jobs, d.id);
-    case "media": return { ok: true, media: rows_(ss, ADMIN_TAB_TITLES.media, ADMIN_TABS.media.length, 500).map(mediaOut_) };
+    case "media": seedLogoReel_(ss); return { ok: true, media: rows_(ss, ADMIN_TAB_TITLES.media, ADMIN_TABS.media.length, 500).map(mediaOut_).sort(byPinned) };
     case "startUpload": return adminStartUpload_(d);
     case "addMedia": return adminAddMedia_(ss, d, who);
     case "updateMedia": return adminUpdateMedia_(ss, d);
@@ -1457,10 +1457,37 @@ function galleryFolder_() {
 }
 function mediaOut_(r) {
   const v = r.v, fileId = txt_(v[5]), kind = txt_(v[6]) || "image";
-  return { id: txt_(v[0]), date: day_(v[1]), type: txt_(v[2]), title: txt_(v[3]), caption: txt_(v[4]), fileId: fileId, kind: kind,
-    website: txt_(v[7]) === "Yes", instagram: txt_(v[8]), linkedin: txt_(v[9]), addedBy: txt_(v[10]), addedAt: txt_(v[11]),
-    url: fileId ? (kind === "video" ? "https://drive.google.com/file/d/" + fileId + "/preview" : "https://lh3.googleusercontent.com/d/" + fileId + "=w1600") : "",
-    thumb: fileId ? "https://drive.google.com/thumbnail?id=" + fileId + "&sz=w800" : "" };
+  const m = { id: txt_(v[0]), date: day_(v[1]), type: txt_(v[2]), title: txt_(v[3]), caption: txt_(v[4]), fileId: fileId, kind: kind,
+    website: txt_(v[7]) === "Yes", instagram: txt_(v[8]), linkedin: txt_(v[9]), addedBy: txt_(v[10]), addedAt: txt_(v[11]), pinned: txt_(v[12]) === "Yes" };
+  return Object.assign(m, mediaLinks(fileId, kind, SETTINGS.siteUrl));
+}
+// pure: where a post's file plays from. "site:<path>" is a file that lives in the website itself (like the logo reel);
+// anything else is a Google Drive file id.
+function mediaLinks(fileId, kind, siteUrl) {
+  if (!fileId) return { url: "", thumb: "" };
+  if (fileId.indexOf("site:") === 0) {
+    const url = siteUrl.replace(/\/?$/, "/") + fileId.slice(5).replace(/^\/+/, "");
+    return { url: url, thumb: kind === "video" ? siteUrl.replace(/\/?$/, "/") + "assets/og/thumb.png" : url };
+  }
+  return { url: kind === "video" ? "https://drive.google.com/file/d/" + fileId + "/preview" : "https://lh3.googleusercontent.com/d/" + fileId + "=w1600",
+    thumb: "https://drive.google.com/thumbnail?id=" + fileId + "&sz=w800" };
+}
+// The animated-logo reel used to be built into the website; it's now an ordinary post the app manages.
+// Added once (a deleted reel stays deleted).
+const LOGO_REEL = { id: "M-LOGOREEL", date: "2026-11-20", type: "bts", title: "Our logo comes to life ✨",
+  caption: "Filament out of the nozzle, and makemeproto is born. Our new animated logo.",
+  fileId: "site:assets/brand/makemeproto-logo-animated-4k.mp4", kind: "video" };
+function seedLogoReel_(ss) {
+  const props = PropertiesService.getScriptProperties();
+  if (props.getProperty("LOGO_REEL_ADDED")) return;
+  const sh = ss.getSheetByName(ADMIN_TAB_TITLES.media);
+  if (!sh) return;
+  if (!findRow_(sh, 1, LOGO_REEL.id)) {
+    sh.appendRow([LOGO_REEL.id, LOGO_REEL.date, LOGO_REEL.type, LOGO_REEL.title, LOGO_REEL.caption, LOGO_REEL.fileId, LOGO_REEL.kind, "Yes", "", "", "website", stamp_(), ""]);
+    sh.getRange(sh.getLastRow(), 2).setNumberFormat("yyyy-mm-dd");
+  }
+  props.setProperty("LOGO_REEL_ADDED", "1");
+  CacheService.getScriptCache().remove("gallery");
 }
 // pure
 function checkUpload(d) {
@@ -1512,6 +1539,7 @@ function adminUpdateMedia_(ss, d) {
   if (d.caption != null) sh.getRange(row, 5).setValue(cell(clean(d.caption, 2000)));
   if (d.type != null && GALLERY_TYPES.indexOf(String(d.type)) >= 0) sh.getRange(row, 3).setValue(String(d.type));
   if (d.website != null) sh.getRange(row, 8).setValue(d.website ? "Yes" : "No");
+  if (d.pinned != null) sh.getRange(row, 13).setValue(d.pinned ? "Yes" : "");
   if (d.instagram != null) sh.getRange(row, 9).setValue(d.instagram ? stamp_() : "");
   if (d.linkedin != null) sh.getRange(row, 10).setValue(d.linkedin ? stamp_() : "");
   CacheService.getScriptCache().remove("gallery");
@@ -1521,7 +1549,8 @@ function adminDeleteMedia_(ss, d) {
   const sh = ss.getSheetByName(ADMIN_TAB_TITLES.media), row = d.id ? findRow_(sh, 1, d.id) : 0;
   if (!row) return { ok: false, error: "notfound", message: "That post wasn't found." };
   const fileId = String(sh.getRange(row, 6).getValue() || "");
-  if (fileId) { try { DriveApp.getFileById(fileId).setTrashed(true); } catch (e) { /* already gone */ } }
+  // a website file (site:…) stays in the website; only Drive files go to the trash
+  if (fileId && fileId.indexOf("site:") !== 0) { try { DriveApp.getFileById(fileId).setTrashed(true); } catch (e) { /* already gone */ } }
   sh.deleteRow(row);
   CacheService.getScriptCache().remove("gallery");
   return { ok: true };
@@ -1532,16 +1561,21 @@ function gallery_() {
   if (hit) return JSON.parse(hit);
   const ss = SpreadsheetApp.openById(PropertiesService.getScriptProperties().getProperty("SHEET_ID"));
   const sh = ss.getSheetByName(ADMIN_TAB_TITLES.media);
-  const items = !sh ? [] : rows_(ss, ADMIN_TAB_TITLES.media, ADMIN_TABS.media.length, 300).map(mediaOut_).filter((m) => m.website && m.fileId).slice(0, 120)
+  if (sh) seedLogoReel_(ss);
+  const items = !sh ? [] : rows_(ss, ADMIN_TAB_TITLES.media, ADMIN_TABS.media.length, 300).map(mediaOut_).filter((m) => m.website && m.fileId).sort(byPinned).slice(0, 120)
     .map((m) => galleryItem(m));
   const out = { ok: true, items: items };
   try { cache.put("gallery", JSON.stringify(out), 300); } catch (e) { /* too big to cache */ }
   return out;
 }
+// pure: pinned posts first, then newest first
+function byPinned(a, b) { return (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || String(b.date).localeCompare(String(a.date)); }
 // pure: the shape the website's gallery code expects
 function galleryItem(m) {
-  const item = { id: m.id, type: m.type, title: m.title, titleEn: m.title, caption: m.caption, captionEn: m.caption, date: m.date, poster: m.thumb };
-  if (m.kind === "video") item.drive = m.fileId; else item.image = m.url;
+  const item = { id: m.id, type: m.type, title: m.title, titleEn: m.title, caption: m.caption, captionEn: m.caption, date: m.date, pinned: !!m.pinned };
+  const site = String(m.fileId).indexOf("site:") === 0;
+  if (m.kind === "video") { if (site) item.video = m.url; else { item.drive = m.fileId; item.poster = m.thumb; } }
+  else { item.image = m.url; item.poster = m.thumb; }
   return item;
 }
 
