@@ -38,6 +38,14 @@ BUSINESS = {
 }
 LD_PAGES = {"index", "contact"}
 
+# Tells Google the site's name, so results show "MakeMeProto" above the address (home page only).
+WEBSITE = {"@context": "https://schema.org", "@type": "WebSite", "name": "MakeMeProto", "alternateName": ["Make Me Proto", "makemeproto.com"], "url": SITE}
+
+
+def is_verification(page):
+    """Google Search Console's ownership file (googleXXXX.html): must stay exactly as Google gave it."""
+    return re.fullmatch(r"google[0-9a-f]+\.html", page.name) is not None
+
 
 def block(page, html):
     title = re.search(r"<title>(.*?)</title>", html, re.S).group(1).strip()
@@ -61,14 +69,15 @@ def block(page, html):
         '  <meta name="twitter:card" content="summary_large_image">',
         f'  <meta name="twitter:image" content="{SITE}assets/og/{img}.png">',
         '  <meta name="theme-color" content="#FF5A1F">',
-    ] + ([f'  <script type="application/ld+json">{json.dumps(BUSINESS, ensure_ascii=False)}</script>'] if key in LD_PAGES else []) + [
+    ] + ([f'  <script type="application/ld+json">{json.dumps(BUSINESS, ensure_ascii=False)}</script>'] if key in LD_PAGES else [])
+      + ([f'  <script type="application/ld+json">{json.dumps(WEBSITE, ensure_ascii=False)}</script>'] if key == "index" else []) + [
         "  " + END,
     ])
 
 
 def site_files():
     """sitemap.xml and robots.txt, made from the pages that exist."""
-    pages = [p for p in sorted(ROOT.glob("*.html")) if p.name not in NO_INDEX]
+    pages = [p for p in sorted(ROOT.glob("*.html")) if p.name not in NO_INDEX and not is_verification(p)]
     pages.sort(key=lambda p: (p.stem != "index", p.stem))
     urls = "\n".join(f"  <url><loc>{SITE + ('' if p.stem == 'index' else p.name)}</loc></url>" for p in pages)
     sitemap = f'<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n{urls}\n</urlset>\n'
@@ -80,7 +89,7 @@ def main():
     check = "--check" in sys.argv
     stale = []
     for page in sorted(ROOT.glob("*.html")):
-        if page.name in SKIP:
+        if page.name in SKIP or is_verification(page):
             continue
         html = page.read_text()
         new_block = block(page, html)
